@@ -108,6 +108,9 @@ export function createDeviceView(ctx) {
       // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
       // Drives a Reboot button in HA.
       canReboot: m.codec === "station" || (m.codec === "camera" && station.stationSn === m.sn),
+      // A dog camera's treat launcher offers `toss` only where the SDK confirmed it (a verified model on its own
+      // station); `treat` alone also marks a sibling model that can only report its last toss.
+      canToss: typeof dev.treat?.()?.toss === "function",
     };
   }
 

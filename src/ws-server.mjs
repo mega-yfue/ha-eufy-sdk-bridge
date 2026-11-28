@@ -11,6 +11,13 @@ import { takeScreenshot } from "./screenshot.mjs";
 import { createSirenActions } from "./siren-action.mjs";
 import { watchUnansweredActuation } from "./command-ack.mjs";
 
+// How long the device lookup before a treat toss may take. The SDK sends a toss within 10 s of being asked or
+// not at all, and a host gives up on a `device.action` after its own wait (15 s in the Home Assistant
+// integration): a toss that reached the SDK after a slow lookup could otherwise land after the host reported
+// failure, and a press made again on that report would be a second treat. Overridable as
+// `ctx.tossLookupBudgetMs` (tests).
+const TOSS_LOOKUP_BUDGET_MS = 3_000;
+
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
 const AUTHED_COMMANDS = new Set([
@@ -229,11 +236,13 @@ export function createWsServer(ctx, httpServer) {
           // methods are reachable — the same controls the SDK intends a caller to invoke.
           const action = String(msg.action ?? "");
           const args = Array.isArray(msg.args) ? msg.args : [];
+          const received = Date.now();
           const dev = await eufy.getDevice(msg.sn);
           // Capability surfaces that expose actions. Add more accessors here as needed.
           const ptz = dev.ptz?.();
           const siren = dev.siren?.();
           const doorbell = dev.doorbell?.();
+          const treat = dev.treat?.();
           const surfaces = [
             dev.smartLight?.(),
             dev.camera?.(),
@@ -248,6 +257,8 @@ export function createWsServer(ctx, httpServer) {
             dev.locate?.(),
             // Doorbell: `quickResponses()` lists the stored quick responses, `playQuickResponse(voiceId)` plays one.
             doorbell,
+            // Dog camera: `toss(distance)` tosses one treat, sent once and never retried.
+            treat,
             // Camera light: `setAutoSpotlight(on, {brightness, time})` sets the motion-activated light, a write-only
             // composite no property carries. Last, so its `on`/`off` never stand in for another capability's.
             dev.light?.(),
@@ -276,6 +287,11 @@ export function createWsServer(ctx, httpServer) {
           }
           for (const seg of path) target = typeof target?.[seg] === "function" ? target[seg]() : undefined;
           if (typeof target?.[leaf] !== "function") return fail(`no action '${action}' on ${msg.sn}`);
+          const lookupMs = Date.now() - received;
+          if (target === treat && leaf === "toss" && lookupMs > (ctx.tossLookupBudgetMs ?? TOSS_LOOKUP_BUDGET_MS)) {
+            console.error(`[bridge] device.action toss NOT SENT sn=${msg.sn}: the device lookup took ${lookupMs}ms`);
+            return fail(`toss not sent: looking up ${msg.sn} took ${lookupMs} ms`);
+          }
           const t0 = Date.now();
           dbg(`device.action → ${action} sn=${msg.sn} args=${JSON.stringify(args)}${via}`);
           const actuation = watchUnansweredActuation(eufy, msg.sn);

@@ -155,6 +155,9 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
   `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
 - `canReboot` is `true` on HomeBase/station devices and on standalone cameras (a camera that is its own station),
   which accept `device.reboot`. A camera attached to a HomeBase is `false`: restarting it would restart its base.
+- `canToss` is `true` on a dog camera that accepts the `toss` action (see `device.action`). The `treat` capability
+  alone is not the answer: a model the SDK has not verified the toss on carries it too, with only its last-toss
+  reading. A host gates its toss controls on `canToss`.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 
 #### Decoded readings (additive, schema 1)
@@ -305,7 +308,7 @@ device's capabilities expose (e.g. `statusLed`, `nightVision`, guard-mode `mode`
 Invoke a capability **action** — a typed method that is not a scalar property, so `device.set` cannot
 reach it. `{ sn, action, args? }`, where `args` is the positional argument list. Only methods a
 capability surface exposes are reachable; today those surfaces are `smart_light`, `camera`, `lock`,
-`siren`, `ptz`, `smart_drop`, `doorbell`, a camera's `light`, and on a RoboVac `vacuum_clean` and `locate`.
+`siren`, `ptz`, `smart_drop`, `doorbell`, `treat`, a camera's `light`, and on a RoboVac `vacuum_clean` and `locate`.
 _(Requires auth.)_
 
 A camera's `light` adds `setAutoSpotlight(on, { brightness?, time? })`, the motion-activated light: on/off, the
@@ -328,8 +331,10 @@ namespace without acting (so it takes no arguments), and only the final segment 
 { "id": 9, "cmd": "device.action", "sn": "EXAMPLE-CAM-0001", "action": "trigger", "args": [10] }
 // stop it before the duration runs out →
 { "id": 10, "cmd": "device.action", "sn": "EXAMPLE-CAM-0001", "action": "stop" }
+// toss one treat from a dog camera — the distance is `near`, `middle` or `far` →
+{ "id": 11, "cmd": "device.action", "sn": "EXAMPLE-CAM-0003", "action": "toss", "args": ["middle"] }
 // no surface on this device carries the verb →
-{ "id": 11, "ok": false, "error": "no action 'calibrate' on EXAMPLE-CAM-0002" }
+{ "id": 12, "ok": false, "error": "no action 'calibrate' on EXAMPLE-CAM-0002" }
 ```
 
 PTZ movement is **fire-and-forget**: P2P sends no acknowledgement, so `ok: true` means the frame left
@@ -403,6 +408,13 @@ stream comes up rather than reporting a response that was never played. `ok: tru
 the doorbell does not confirm playback. While a `/stream` for the doorbell is live, both verbs go through that
 stream's session, as PTZ commands do, and the play rides the stream already running instead of opening a second
 one.
+
+`toss` is carried by a dog camera whose summary has `canToss: true`. The SDK submits it **once**: one
+sequence, repeated only until the camera acknowledges it, and not sent at all if it cannot go out soon after
+it is requested. `ok: true` means the command was handed to the bridge's local transport, not that a treat
+landed, and a failed call is never retried — neither here nor in the SDK — because a repeat is a second
+treat. A host must not resend it on a timeout either. The camera's `lastTossAt` property moves to the time
+of the toss a few seconds later.
 
 ### `device.reboot`
 
