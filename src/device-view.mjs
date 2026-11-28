@@ -1,6 +1,7 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraView } from "./camera-views.mjs";
+import { restreamAudioForView } from "./restream-audio.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
 // the go2rtc camera registration both read, so a camera is "a device describeDevice gave a `stream`",
@@ -48,6 +49,19 @@ export function createDeviceView(ctx) {
     const m = dev.describe();
     const isCamera = m.capabilities.includes("camera") || m.capabilities.includes("video");
     const station = stationOf(dev, m.sn); // {} | { stationSn }
+    // Read on every summary, not cached at boot: the audio primer's saved format appears
+    // the first time live audio is heard, and the next devices.list / device.state is the
+    // update a host already polls. False until both primers can answer DESCRIBE at once.
+    const views = isCamera
+      ? await Promise.all(
+          cameraViews(dev.camera?.()).map(async (view) => ({
+            ...cameraView(m.sn, view),
+            lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
+            restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view),
+          })),
+        )
+      : undefined;
+    const primary = views?.find((view) => view.view === 0);
     return {
       sn: m.sn,
       name: m.name, // owner's device name (e.g. "Dining room"), from device_name
@@ -61,12 +75,12 @@ export function createDeviceView(ctx) {
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
-      views: isCamera
-        ? cameraViews(dev.camera?.()).map((view) => ({
-            ...cameraView(m.sn, view),
-            lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
-          }))
+      // Same answer as view 0. A summary whose inventory omits the primary optic still
+      // reports that optic: it is the feed the device-level `stream` names.
+      restreamAudio: isCamera
+        ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0)))
         : undefined,
+      views,
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
