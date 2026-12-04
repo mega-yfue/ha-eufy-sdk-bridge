@@ -21,7 +21,7 @@
   "dependencies": {
     "@mega-yfue/eufy-sdk": "0.6.0",
     "node-datachannel": "^0.33.4",
-    "ws": "^8.18.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "prettier": "^3.9.9"
