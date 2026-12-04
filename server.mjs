@@ -2,8 +2,11 @@
 //
 //   WS    :PORT/ws             control, state, events, AUTH   (the frontend talks to this)
 //   HTTP  :PORT/stream/<sn>    live video (Annex-B)           (go2rtc pulls this)
+//   HTTP  :PORT/audio/<sn>     live audio (ADTS AAC)          (go2rtc pulls this too)
 //   HTTP  :PORT/snapshot/<sn>  a JPEG still
 //   HTTP  :PORT/clip/<sn>      the latest detection's recording, as an mp4 (HomeBase 2)
+//   HTTP  :PORT/recordings/<sn>          a camera's recordings today (HomeBase 3)
+//   HTTP  :PORT/recording/<sn>/<name>    one stored recording, as an mp4
 //   HTTP  :PORT/healthz        liveness + auth state + which cameras are streaming
 //
 // This file is just the WIRING. Each concern lives in src/: config, the SDK client, the shared runtime
@@ -19,6 +22,7 @@ import { installConsoleRedaction } from "./src/redact.mjs";
 import { installConsoleTimestamps } from "./src/log-time.mjs";
 import { loadBridgeId } from "./src/bridge-id.mjs";
 import { createState } from "./src/state.mjs";
+import { createActivity } from "./src/activity.mjs";
 import { createEufy } from "./src/client.mjs";
 import { createFaces } from "./src/faces.mjs";
 import { createDeviceView } from "./src/device-view.mjs";
@@ -29,6 +33,8 @@ import { createAuth } from "./src/auth.mjs";
 import { createBoot } from "./src/boot.mjs";
 import { createSolix } from "./src/solix.mjs";
 import { createClips } from "./src/clip.mjs";
+import { createRecordings } from "./src/recordings.mjs";
+import { createRecordingArchive } from "./src/recording-archive.mjs";
 import { createHttpHandler } from "./src/http-routes.mjs";
 import { createWsServer } from "./src/ws-server.mjs";
 import { closeStreamClients } from "./streams.mjs";
@@ -58,6 +64,12 @@ const state = createState();
 const eufy = createEufy(config);
 const ctx = { ...config, eufy, state, bridgeId: loadBridgeId(cfg.bridgeIdFile) };
 
+// Per-device "last heard locally" clock: any inbound event stamps the device alive, so liveness can trust
+// local activity over the cloud `lastSeen` (which lies for devices that report locally, not to the cloud).
+const activity = createActivity();
+ctx.noteActivity = activity.noteActivity;
+ctx.heardMs = activity.heardMs;
+
 // Each factory reads its cross-module deps off ctx lazily, so this single merge is enough — nothing here
 // is called until login/handlers run, by which point ctx is complete.
 Object.assign(
@@ -71,6 +83,8 @@ Object.assign(
   createBoot(ctx),
   createSolix(ctx),
   createClips(ctx),
+  createRecordings(ctx),
+  createRecordingArchive(ctx),
 );
 
 const httpServer = http.createServer(createHttpHandler(ctx));
@@ -130,6 +144,9 @@ async function shutdown() {
   if (timers.watchdog) clearInterval(timers.watchdog);
   if (timers.streamIdle) clearInterval(timers.streamIdle);
   if (timers.rtspIdle) clearInterval(timers.rtspIdle);
+  clearInterval(timers.recordings);
+  clearTimeout(timers.recordingsMidnight);
+  timers.recordings = timers.recordingsMidnight = null; // a sweep still finishing plans no further read
   flags.go2rtcProc?.kill();
   await closeStreamClients();
   await ctx.stopSolix?.();

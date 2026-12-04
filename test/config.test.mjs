@@ -12,6 +12,23 @@ test("event pre-warm is OFF by default", () => {
   assert.equal(loadConfig({ ...base, EUFY_LOCAL_EVENT_REFRESH: "off" }).cfg.localEventRefresh, false);
 });
 
+test("TRANSCODE_H264: empty by default, a comma- or space-separated list of serials otherwise", () => {
+  assert.deepEqual(loadConfig(base).cfg.transcodeH264, []);
+  assert.deepEqual(loadConfig({ ...base, TRANSCODE_H264: "T8170A, T8170B T8210C" }).cfg.transcodeH264, [
+    "T8170A",
+    "T8170B",
+    "T8210C",
+  ]);
+});
+
+test("TRANSCODE_WIDTH: 1280 by default, a custom width honoured, anything else keeps the camera's size", () => {
+  assert.equal(loadConfig(base).cfg.transcodeWidth, 1280);
+  assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "" }).cfg.transcodeWidth, 1280); // exported empty
+  assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "1920" }).cfg.transcodeWidth, 1920);
+  assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "0" }).cfg.transcodeWidth, undefined);
+  assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "wide" }).cfg.transcodeWidth, undefined);
+});
+
 test("BRIDGE_PREWARM=1 turns pre-warm on", () => {
   assert.equal(loadConfig({ ...base, BRIDGE_PREWARM: "1" }).cfg.prewarm, true);
   assert.equal(loadConfig({ ...base, BRIDGE_PREWARM: "true" }).cfg.prewarm, true);
@@ -73,4 +90,12 @@ test("openudid is undefined by default and taken from BRIDGE_OPENUDID when set",
   assert.equal(loadConfig(base).cfg.openudid, undefined); // → SDK derives from email
   assert.equal(loadConfig({ ...base, BRIDGE_OPENUDID: "abcd1234abcd1234" }).cfg.openudid, "abcd1234abcd1234");
   assert.equal(loadConfig({ ...base, BRIDGE_OPENUDID: "" }).cfg.openudid, undefined); // empty → default
+});
+
+test("STREAM_BATTERY_MAX_MS: a malformed value keeps the safety cap, 0 removes it", () => {
+  assert.equal(loadConfig(base).cfg.streamBatteryMaxMs, 600_000);
+  assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "120000" }).cfg.streamBatteryMaxMs, 120_000);
+  assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "0" }).cfg.streamBatteryMaxMs, 0);
+  assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "ten minutes" }).cfg.streamBatteryMaxMs, 600_000);
+  assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "-1" }).cfg.streamBatteryMaxMs, 600_000);
 });

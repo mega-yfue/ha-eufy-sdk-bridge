@@ -10,6 +10,11 @@ const positiveInt = (v) => {
   const n = Number(v);
   return v != null && v !== "" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
+/** A comma- or space-separated env value as a list of its non-empty entries. */
+const list = (v) =>
+  String(v ?? "")
+    .split(/[\s,]+/)
+    .filter(Boolean);
 
 /** The SDK event names broadcast to every connected WS client. */
 export const FORWARDED_EVENTS = [
@@ -119,16 +124,64 @@ export function loadConfig(env = process.env) {
     // stills on a timer (HA re-pulls each camera tile), so the cost is continuous. `1` forces the burst
     // everywhere, `0` never — both remain available for hosts that want the old behaviour.
     snapshotLive: env.SNAPSHOT_LIVE == null || env.SNAPSHOT_LIVE === "auto" ? "auto" : truthy(env.SNAPSHOT_LIVE),
-    // How long a BATTERY camera may stream continuously, handed to the SDK when /stream opens the session.
-    // The SDK bounds a battery stream to a budget (default 45s) plus a 10s grace, then stops it unless the
-    // caller extends it — and a Readable, which is what /stream consumes, has no way to extend. So every
-    // watched battery stream ended after ~55s, and the consumer's reconnect woke the camera again. Unset
-    // keeps the SDK default. Mains cameras ignore it, and closing the last viewer still ends the session
-    // at once. Positive whole ms; anything else → default.
+    // How long a BATTERY camera may stream continuously before the bridge is asked whether it is still
+    // watched, handed to the SDK when /stream opens the session. The SDK bounds a battery stream to a budget
+    // (default 45s) plus a 10s grace, then stops it unless the caller extends it. /stream extends it while
+    // go2rtc still lists a consumer (see live-feed.mjs), and each extension lasts this long again. Unset
+    // keeps the SDK default. Mains cameras ignore it, and closing the last viewer still ends the session at
+    // once. Positive whole ms; anything else → default.
     streamBatteryBudgetMs: positiveInt(env.STREAM_BATTERY_BUDGET_MS),
+    // The cap on those extensions: one battery stream is not kept going past this, watched or not — a
+    // forgotten dashboard or a preloading card would otherwise hold a battery camera awake for good.
+    // Default 10 min; 0 = no cap.
+    streamBatteryMaxMs:
+      env.STREAM_BATTERY_MAX_MS?.trim() === "0" ? 0 : (positiveInt(env.STREAM_BATTERY_MAX_MS) ?? 600_000),
+    // Answer /stream at once with the camera's last live keyframe, repeated every STREAM_PRIMER_MS until the
+    // live feed takes over (see stream-primer.mjs). Without it a sleeping battery camera answers too late for
+    // Home Assistant's go2rtc, which waits a fixed 5 s for the RTSP DESCRIBE reply. Default on; 0 disables.
+    streamInstantStart: env.STREAM_INSTANT_START == null ? true : truthy(env.STREAM_INSTANT_START),
+    streamPrimerMs: positiveInt(env.STREAM_PRIMER_MS) ?? 500,
+    // A camera with no kept keyframe yet (never watched through this bridge) starts with a stand-in picture
+    // instead (stream-placeholder.mjs), so its first live view does not time out either. Default on; 0 = off.
+    streamPlaceholder: env.STREAM_PLACEHOLDER == null ? true : truthy(env.STREAM_PLACEHOLDER),
+    // How many times one /stream request tries to open the camera before it fails. A failed first attempt
+    // has usually woken the camera, so a second one right after connects in a few seconds — instead of the
+    // consumer giving up and the failure backoff refusing its retry. Default 3; 1 = the old behaviour.
+    streamOpenAttempts: positiveInt(env.STREAM_OPEN_ATTEMPTS) ?? 3,
+    // A request already answered with the kept keyframe (instant start) goes on retrying past
+    // STREAM_OPEN_ATTEMPTS until this long after it started: a 4G camera can need over a minute to wake, and
+    // the consumer keeps watching the kept picture meanwhile. Default 90s; 1 = attempts only.
+    streamOpenBudgetMs: positiveInt(env.STREAM_OPEN_BUDGET_MS) ?? 90_000,
+    streamOpenRetryPauseMs: positiveInt(env.STREAM_OPEN_RETRY_PAUSE_MS) ?? 1000, // between budget retries
+    // Cameras whose live feed go2rtc converts to H.264 instead of passing through, by serial. For an
+    // H.265 camera (a SoloCam S340; a camera with "High compression encoding" on) watched where H.265
+    // does not play: over WebRTC, desktop Chrome receives the stream and decodes no frame, and a Raspberry
+    // Pi's Chromium has no H.265 decoder at all. The feed itself is fine (it decodes cleanly in ffmpeg), so
+    // converting it is the whole fix. It costs a software encode for as long as someone watches. Empty:
+    // every camera is copied, as before.
+    transcodeH264: list(env.TRANSCODE_H264),
+    // The width a converted feed is scaled to, its height following. Encoding is the cost, and it grows with
+    // the picture: a 2880x1616 S340 converted at 1280 wide took about half a desktop core in real time.
+    // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
+    // whole pixels; anything else (0) keeps the camera's own size.
+    transcodeWidth: positiveInt(env.TRANSCODE_WIDTH || 1280),
     // How long after the push /clip waits before downloading a HomeBase 2 recording, so the station has
     // finished writing it. Set it at least to the camera's clip length. Default 30s.
     clipSettleMs: env.CLIP_SETTLE_MS != null ? Number(env.CLIP_SETTLE_MS) : 30_000,
+    // Save every recording a HomeBase 3 lists to this folder, as `<camera serial>/<YYYYMMDDTHHMMSSZ>.mp4`
+    // (UTC start time); see recording-archive.mjs. Unset: nothing is saved. The station lists only the
+    // current day's recordings, so recordings made while the bridge is down are saved only if it is back
+    // before the station's midnight.
+    recordingsDir: env.RECORDINGS_DIR || undefined,
+    // How often the station's list is read for new recordings. Default 2 min.
+    recordingsPollMs: positiveInt(env.RECORDINGS_POLL_MS) ?? 120_000,
+    // How long after a recording ends it is downloaded, so the station has finished writing it. Default 10 s.
+    recordingsSettleMs:
+      env.RECORDINGS_SETTLE_MS?.trim() === "0" ? 0 : (positiveInt(env.RECORDINGS_SETTLE_MS) ?? 10_000),
+    // Move saved recordings older than RECORDINGS_OLD_DAYS (default 30) from RECORDINGS_DIR to this folder,
+    // keeping each one's path inside it. Unset: recordings stay in RECORDINGS_DIR.
+    recordingsOldDir: env.RECORDINGS_OLD_DIR || undefined,
+    recordingsOldDays: positiveInt(env.RECORDINGS_OLD_DAYS) ?? 30,
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four
@@ -180,6 +233,8 @@ export function loadConfig(env = process.env) {
 
   const DEBUG = truthy(env.BRIDGE_DEBUG);
   const DEBUG_P2P = truthy(env.BRIDGE_DEBUG_P2P);
+  // Also handed to the per-camera stream clients (streams.mjs), which otherwise log nothing.
+  cfg.debugP2p = DEBUG_P2P;
   const dbg = (...a) => {
     if (DEBUG) console.log("[bridge:dbg]", ...a);
   };

@@ -8,6 +8,7 @@ import { normalizePushImage } from "@mega-yfue/eufy-sdk";
 import path from "node:path";
 import { rosterEntry, firstJsonObject } from "./faces.mjs";
 import { storedThumbnailSeenAt } from "./stored-thumbnail.mjs";
+import { createStationSilenceGuard } from "./station-silence.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,6 +45,10 @@ const AUTOHEAL_COOLDOWN_MS = Number(process.env.EVENT_IMAGE_AUTOHEAL_COOLDOWN_MS
 // this point the reply says "not yet" and the refresh finishes in the background, nudging HA if an image
 // lands (ha-eufy-sdk#73).
 const FORCE_REFRESH_ANSWER_MS = Number(process.env.EVENT_IMAGE_FORCE_REFRESH_ANSWER_MS) || 10000;
+// A station that has answered the direct read and then leaves this many in a row unanswered, on a session
+// that still reports itself connected, has its P2P session reopened; if it stays silent for as many again,
+// the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
+const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
 
 export function createWarmup(ctx) {
   const { eufy, eventImageDir } = ctx;
@@ -74,6 +79,17 @@ export function createWarmup(ctx) {
    */
   function stationSessions() {
     return new Map([...eufy.getP2pSessions()].filter(([key]) => !String(key).includes("#live:")));
+  }
+
+  /**
+   * `sessions` as `[stationSn, session]` pairs with the device's own station first (the HomeBase it hangs off,
+   * or the device itself when it is its own station), then the rest in their usual order. A station that
+   * never answers the history read costs a full ~14 s wait, so asking the right one first matters.
+   */
+  function ownStationFirst(sessions, ownStation) {
+    const pairs = [...sessions];
+    if (!ownStation || !sessions.has(ownStation)) return pairs;
+    return [[ownStation, sessions.get(ownStation)], ...pairs.filter(([stationSn]) => stationSn !== ownStation)];
   }
 
   /** Sessions come up asynchronously after login — wait (up to ~20s) for at least one to appear. */
@@ -140,9 +156,9 @@ export function createWarmup(ctx) {
     return Number.isFinite(t) ? t : 0;
   }
 
-  // Stations that have answered the direct read at least once. Only a station that never has (a
-  // HomeBase 2 sends nothing back to 10000 on either channel) falls back to the latest-info query, so a
-  // station whose direct read merely dropped once never swaps to the older form.
+  // Stations that have answered the direct read at least once. A station that never has (a HomeBase 2
+  // sends nothing back to 10000 on either channel) falls back to the latest-info query, as does one that
+  // answers with zero rows, so a station whose direct read merely dropped once never swaps to the older form.
   const directReadAnswered = new Set();
   // Per device, the latest-info crop path last seen, and per station, how many latest-info queries in a
   // row went unanswered. One that has answered keeps being asked: a T8200 can miss three in a row and
@@ -155,6 +171,17 @@ export function createWarmup(ctx) {
   const latestInfoAskedAt = new Map();
   const LATEST_INFO_MAX_SILENT = 3;
   const LATEST_INFO_RETRY_MS = Number(process.env.EVENT_IMAGE_LATEST_INFO_RETRY_MS) || 10 * 60_000;
+
+  const silenceGuard = createStationSilenceGuard({
+    threshold: Number.isFinite(SILENT_READS) ? SILENT_READS : 3,
+    recycle: async (stationSn) => {
+      await eufy.getP2pSessions().get(stationSn)?.close();
+      await eufy.connectStation(stationSn);
+      console.log(`[bridge] station ${stationSn} connection reopened`);
+    },
+    restart: () => process.exit(1),
+    log: (message) => console.error(message),
+  });
 
   /** Whether a station silent on the direct read should be asked latest-info now. */
   function latestInfoDue(stationSn) {
@@ -233,6 +260,9 @@ export function createWarmup(ctx) {
    * when this one comes back empty.
    *
    * Sent twice (the first can be dropped during handshake). Caller must hold the DB lock.
+   *
+   * `answered` says whether the station replied at all (to the direct read, or to latest-info), so a caller
+   * can tell a station that has no record for a device from one that said nothing.
    */
   async function queryStationCovers(session, accountId, stationSn) {
     let chunk = "";
@@ -261,16 +291,28 @@ export function createWarmup(ctx) {
 
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
     let received = `raw ${chunk.length}B received`;
+    let answered = chunk.length > 0;
+    const answeredBefore = directReadAnswered.has(stationSn);
     if (chunk.length) directReadAnswered.add(stationSn);
-    else if (!directReadAnswered.has(stationSn) && latestInfoDue(stationSn)) {
+    // A HomeBase 3 answers the direct read with today's rows only, so a day without events reads as zero rows.
+    const answeredEmpty = !records.length && firstJsonObject(chunk)?.mIntRet === 0;
+    if ((answeredEmpty || !directReadAnswered.has(stationSn)) && latestInfoDue(stationSn)) {
       const latest = await queryLatestInfoCovers(session, accountId, stationSn);
-      if (latest) [records, received] = [latest, undefined];
+      if (latest) [records, received, answered] = [latest, undefined, true];
       else received += "; latest-info unanswered too";
     }
     if (!records.length && received) {
       // Diagnostic: distinguish "response never arrived" (chunk empty) from "arrived but unparseable /
-      // no data" (chunk large) so a recurring failure points straight at transport vs shape.
-      ctx.eventLog?.(`history query: no records parsed (${received})`);
+      // no data" (chunk large) so a recurring failure points straight at transport vs shape. The station is
+      // named: a refresh reads several stations in turn, and one that never answers this read (a HomeBase 2,
+      // a standalone camera) otherwise looks the same as the device's own station going quiet.
+      ctx.eventLog?.(`history query: no records parsed (${received})${stationSn ? ` from ${stationSn}` : ""}`);
+    }
+    // A read lost because the session itself dropped is the SDK's to recover, so only reads on a session
+    // that still reports itself up are counted. Nothing is counted while a camera streams, so the reopen
+    // never cuts off a live view.
+    if (chunk.length || (session.isConnected && !ctx.state.streaming?.size)) {
+      await silenceGuard.noteRead(stationSn, { answered: chunk.length > 0, answeredBefore });
     }
     // Keep the newest record per device (max start_time), then take its crop path. Ties (or a firmware
     // that omits start_time) fall back to last-wins, matching the old behaviour for that degenerate case.
@@ -298,7 +340,7 @@ export function createWarmup(ctx) {
       const cur = newest.get(dsn);
       if (!cur || ts >= cur.ts) newest.set(dsn, { ts, path: p, rec });
     }
-    return { covers: newest, recordCount: records.length, seen };
+    return { covers: newest, recordCount: records.length, seen, answered };
   }
 
   /** A station's `p2p_did`, the key a stored image's `eufysecurity:` wrapper is decoded with. */
@@ -462,9 +504,10 @@ export function createWarmup(ctx) {
         if (!sessions.size) return false;
         const devs = await eufy.getDevices();
         const accountId = await accountIdOf(devs);
-        for (const [stationSn, session] of sessions) {
+        const ownStation = devs.find((d) => d.sn === sn)?.stationSn;
+        for (const [stationSn, session] of ownStationFirst(sessions, ownStation)) {
           if (!session.isConnected) continue;
-          const { covers, recordCount, seen } = await queryStationCovers(session, accountId, stationSn);
+          const { covers, recordCount, seen, answered } = await queryStationCovers(session, accountId, stationSn);
           const entry = covers.get(sn);
           if (!entry) {
             // Diagnostic: did this station return records for this device at all? If it has a newer record
@@ -476,6 +519,12 @@ export function createWarmup(ctx) {
                 `local refresh: ${sn} — no crop in its ${s.count} record(s) here ` +
                   `(newest ts=${s.maxTs}, hasCrop=${s.maxTsHasCrop}; ${recordCount} total)`,
               );
+            }
+            // The device's own station answered without a cover for it: its records live there and nowhere
+            // else, so reading the other stations would only wait out the ones that never answer.
+            if (stationSn === ownStation && answered) {
+              ctx.eventLog?.(`local refresh: ${sn} — no local cover found on its station ${ownStation}`);
+              return false;
             }
             continue; // this device isn't on this station — try the next
           }
@@ -696,5 +745,6 @@ export function createWarmup(ctx) {
     forceRefreshEventImage,
     autoHealEventImage: localEventRefresh ? autoHealEventImage : noop,
     latestTriggerType,
+    withDbLock,
   };
 }
