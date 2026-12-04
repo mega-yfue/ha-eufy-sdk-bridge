@@ -9,10 +9,20 @@ import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "./live-
 import { liveFeedOpener } from "./live-feed.mjs";
 import { loadPrimer, startPrimer } from "./stream-primer.mjs";
 import { PLACEHOLDER_CODEC, PLACEHOLDER_KEYFRAME } from "./stream-placeholder.mjs";
+import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "./live-audio.mjs";
+import {
+  loadAudioFormat,
+  saveAudioFormat,
+  forgetAudioFormat,
+  startAudioPrimer,
+  adtsFormat,
+  sameAdtsFormat,
+  describeAdtsFormat,
+} from "./audio-primer.mjs";
 import { onBatteryPower } from "./power.mjs";
 import { storedThumbnailSeenAt } from "./stored-thumbnail.mjs";
 import { redactSecrets } from "./redact.mjs";
-import { cameraViews, cameraView, requestedView } from "./camera-views.mjs";
+import { cameraViews, cameraView, requestedView, requestedOutputResolution } from "./camera-views.mjs";
 
 function json(res, code, body) {
   const s = redactSecrets(JSON.stringify(body));
@@ -197,14 +207,16 @@ export function createHttpHandler(ctx) {
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
 
     let view = 0;
-    if ((kind === "stream" || kind === "snapshot") && sn) {
+    let outputResolution;
+    if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {
       try {
         view = requestedView(url.searchParams);
+        outputResolution = requestedOutputResolution(url.searchParams);
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
     }
-    const source = cameraView(sn, view);
+    const source = cameraView(sn, view, outputResolution);
 
     // A current still: a fresh live burst, falling back to the retained push thumbnail, and finally to
     // the copy /event-image persisted on disk. That last step matters on accounts whose pushes carry no
@@ -224,6 +236,14 @@ export function createHttpHandler(ctx) {
       // watched (live-still.mjs). Either may be the more recent one, so serve whichever is newer.
       const candidates = [
         { file: path.join(eventImageDir, `last-live-${source.id}.jpg`), label: "last live picture" },
+        ...(outputResolution
+          ? [
+              {
+                file: path.join(eventImageDir, `last-live-${cameraView(sn, view).id}.jpg`),
+                label: "same optic's default-output picture",
+              },
+            ]
+          : []),
         ...(view === 0
           ? [{ file: path.join(eventImageDir, `last-event-${sn}.jpg`), label: "last event thumbnail" }]
           : []),
@@ -268,6 +288,8 @@ export function createHttpHandler(ctx) {
         const cam = device.camera?.();
         if (!cam) return json(res, 404, { error: "no camera on this device" });
         if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+        if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+          return json(res, 404, { error: "unsupported output resolution" });
         // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
         // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.
         const desc = device.describe?.();
@@ -300,7 +322,9 @@ export function createHttpHandler(ctx) {
         let jpeg;
         if (wantLive) {
           try {
-            ({ jpeg } = await cam.snapshotLive(view === 0 ? undefined : { view }));
+            ({ jpeg } = await cam.snapshotLive(
+              view === 0 && !outputResolution ? undefined : { view, ...(outputResolution ? { outputResolution } : {}) },
+            ));
             if (!jpeg) {
               if (snapshotMode === "live") why = "live burst produced no usable image";
               else if (snapshotMode === "auto") why = "mode=auto live burst produced no usable image";
@@ -344,8 +368,12 @@ export function createHttpHandler(ctx) {
     // separate from "Last event" (/event-image). Never wakes the camera. 404 until it was watched once.
     // x-saved-at carries when the picture was taken, so a consumer can show its age.
     if (kind === "last-screen" && sn) {
-      const file = path.join(eventImageDir, `last-live-${sn}.jpg`);
+      const file = path.join(eventImageDir, `last-live-${source.id}.jpg`);
       try {
+        if (view !== 0) {
+          const cam = (await eufy.getDevice(sn)).camera?.();
+          if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+        }
         const [jpeg, st] = await Promise.all([fs.promises.readFile(file), fs.promises.stat(file)]);
         res.writeHead(200, {
           "content-type": "image/jpeg",
@@ -425,7 +453,28 @@ export function createHttpHandler(ctx) {
       return res.end(clip.mp4);
     }
 
-    if (kind === "stream" && sn) {
+    // A HomeBase 3 camera's stored recordings: today's list, and any one by name as an mp4 (recordings.mjs).
+    if (kind === "recordings" && sn) {
+      const out = (await ctx.listRecordings?.(sn)) ?? { status: 404, error: "recordings unavailable" };
+      return json(
+        res,
+        out.recordings ? 200 : out.status,
+        out.recordings ? { recordings: out.recordings } : { error: out.error },
+      );
+    }
+    if (kind === "recording" && sn) {
+      const name = url.pathname.split("/")[3]?.replace(/\.mp4$/, "") ?? "";
+      const cipherId = Number(url.searchParams.get("cipher")) || 0;
+      const out = (await ctx.recordingMp4?.(sn, name, { cipherId })) ?? {
+        status: 404,
+        error: "recordings unavailable",
+      };
+      if (!out.mp4) return json(res, out.status, { error: out.error, reason: out.reason });
+      res.writeHead(200, { "content-type": "video/mp4", "content-length": out.mp4.length });
+      return res.end(out.mp4);
+    }
+
+    if ((kind === "stream" || kind === "audio") && sn) {
       noteStreamRequest(sn, req); // trace who is pulling this stream (incl. go2rtc's real consumers)
       if (cfg.streamIdleMs) lastPullAttempt.set(sn, Date.now()); // consumer is asking (watched vs. gone)
       // Idle-suspended: no detection recently, so don't reopen the P2P session. go2rtc's ffmpeg source
@@ -453,7 +502,7 @@ export function createHttpHandler(ctx) {
       // where live keyframes are kept — an H.265 camera recovers from the H.264 stand-in through that file.
       // Only the primary view: whether a secondary one exists is known once the camera answers, and that
       // answer must stay a 404 rather than a primed response.
-      const instant = cfg.streamInstantStart && view === 0;
+      const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
       let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
       if (!primer && instant && cfg.streamPlaceholder && eventImageDir)
         primer = { au: PLACEHOLDER_KEYFRAME, codec: PLACEHOLDER_CODEC, placeholder: true };
@@ -463,6 +512,21 @@ export function createHttpHandler(ctx) {
         stopPrimer = startPrimer(res, primer.au, { intervalMs: cfg.streamPrimerMs });
         ctx.eventLog?.(
           `/stream ${sn} → answered at once with ${primer.placeholder ? "a stand-in picture (no live picture kept yet)" : "the last live picture"} (${primer.au.length}B, ${primer.codec}) while the camera wakes`,
+        );
+      }
+      // /audio answers at once too, with silence in the camera's last live audio format, so a waking camera
+      // does not hold the consumer's DESCRIBE on the audio source (see audio-primer.mjs). A camera whose audio
+      // was never heard here starts the old way: waiting for its first frame, or a 404 when it has none.
+      // Primary view only, as above.
+      const audioFormat =
+        kind === "audio" && cfg.streamInstantStart && view === 0
+          ? await loadAudioFormat(eventImageDir, source.id)
+          : null;
+      if (audioFormat && !gone) {
+        res.writeHead(200, { "content-type": ADTS_CONTENT_TYPE, "cache-control": "no-cache" });
+        stopPrimer = startAudioPrimer(res, audioFormat).stop;
+        ctx.eventLog?.(
+          `/audio ${sn} → answered at once with silence (${describeAdtsFormat(audioFormat)}, the last live format) while the camera wakes`,
         );
       }
       // An answer once the stream is primed can no longer be a status code: end the response instead, so
@@ -500,17 +564,26 @@ export function createHttpHandler(ctx) {
           const desc = dev.describe?.();
           const battery = desc ? onBatteryPower(desc.model, desc.capabilities) : true;
           const cam = dev.camera?.();
-          const openFeed = liveFeedOpener(
-            cam,
-            battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : undefined,
-          );
-          if (!openFeed) return fail(404, { error: "no live video on this device" });
+          const openFeed =
+            kind === "audio"
+              ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
+              : liveFeedOpener(
+                  cam,
+                  battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : undefined,
+                );
+          if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
           if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
+          if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+            return fail(404, { error: "unsupported output resolution" });
           if (gone) return stopPrimer?.(); // don't wake the camera for a viewer that already left
           // The battery budget only takes effect when this call opens the session, which it does: the stream
           // client is dedicated to /stream (stills go through the control client), so nothing opens it first.
           const budget = cfg.streamBatteryBudgetMs;
-          const opts = { ...(budget ? { batteryBudgetMs: budget } : {}), ...(view === 0 ? {} : { view }) };
+          const opts = {
+            ...(budget ? { batteryBudgetMs: budget } : {}),
+            ...(view === 0 ? {} : { view }),
+            ...(outputResolution ? { outputResolution } : {}),
+          };
           feed = await openFeed(Object.keys(opts).length ? opts : undefined); // Annex-B
           // An open feed is not a live one yet: on a reused session whose camera went back to sleep, the start
           // command can go unanswered for 20 s and then fail. Keep the primer going until the first live bytes,
@@ -536,6 +609,23 @@ export function createHttpHandler(ctx) {
             res.destroy();
             return;
           }
+          // Keep the live audio's format for the next cold start. Silence in another format cannot be followed
+          // in this response (go2rtc fixed its codec on it): end it, and go2rtc reconnects with the right one.
+          if (kind === "audio") {
+            const liveFormat = adtsFormat(first);
+            if (!sameAdtsFormat(audioFormat, liveFormat))
+              await (liveFormat
+                ? saveAudioFormat(eventImageDir, source.id, liveFormat)
+                : forgetAudioFormat(eventImageDir, source.id));
+            if (audioFormat && !sameAdtsFormat(audioFormat, liveFormat)) {
+              ctx.eventLog?.(
+                `/audio ${sn} → live audio is ${liveFormat ? describeAdtsFormat(liveFormat) : "not ADTS"}, not the silence's ${describeAdtsFormat(audioFormat)} — reconnecting with it`,
+              );
+              feed.destroy();
+              res.destroy();
+              return;
+            }
+          }
           ctx.noteStreamOpened?.(sn); // reachable again → clear any failure backoff
           let feeds = openFeeds.get(sn);
           if (!feeds) openFeeds.set(sn, (feeds = new Set()));
@@ -547,24 +637,31 @@ export function createHttpHandler(ctx) {
           activeStreams.set(sn, entry);
           rtspLastActive.set(sn, Date.now()); // a live stream counts as activity for the rtspStream auto-off
           if (!res.headersSent)
-            res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-cache" });
+            res.writeHead(200, {
+              "content-type": kind === "audio" ? ADTS_CONTENT_TYPE : "application/octet-stream",
+              "cache-control": "no-cache",
+            });
           res.write(first);
           feed.pipe(res);
           // Remember the stream's latest keyframe so the still can show what was last SEEN, not only the
           // last event — without ever waking the camera for it (see live-still.mjs).
-          const still = createLiveStillTap({
-            sn: source.id,
-            dir: eventImageDir,
-            log: ctx.eventLog ?? (() => {}),
-            onSaved: view === 0 ? () => ctx.broadcast?.({ event: "lastScreenUpdated", deviceSn: sn }) : undefined,
-          });
-          still.onChunk(first);
-          feed.on("data", still.onChunk);
+          const still =
+            kind === "stream"
+              ? createLiveStillTap({
+                  sn: source.id,
+                  dir: eventImageDir,
+                  log: ctx.eventLog ?? (() => {}),
+                  onSaved: () =>
+                    ctx.broadcast?.({ event: "lastScreenUpdated", deviceSn: sn, ...(view === 0 ? {} : { view }) }),
+                })
+              : null;
+          still?.onChunk(first);
+          if (still) feed.on("data", still.onChunk);
           let cleanedUp = false;
           const cleanup = () => {
             if (cleanedUp) return;
             cleanedUp = true;
-            void still.flush();
+            void still?.flush();
             feed.destroy();
             // pipe() ends the response only on a clean end. A feed that failed (P2P drop, warm-up timeout) or
             // closed early would leave ffmpeg on an open, silent socket until its own timeout — abort the
@@ -590,6 +687,11 @@ export function createHttpHandler(ctx) {
           return;
         } catch (e) {
           feed?.destroy();
+          if (isNoLiveAudio(e)) {
+            // A camera shown to have no audio we serve starts unprimed next time, so it can answer 404.
+            if (isNoAudioEvidence(e)) await forgetAudioFormat(eventImageDir, source.id);
+            return fail(404, { error: e.message });
+          }
           // Our client was dropped (or the bridge is shutting down) before its login finished: nothing was
           // opened and the camera did not fail, so neither arm the backoff nor drop the client that replaced it.
           if (isSupersededStreamClient(e)) return fail(503, { error: String(e?.message ?? e) });
