@@ -19,7 +19,7 @@ const SN = "T8000P0000000001";
 const HUB = "T8000P0000000000";
 
 /** SDK boundary fixture retains product, category, owner name, parent channel and capabilities. */
-async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveOnly = false } = {}) {
+async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveOnly = false, outputs = [] } = {}) {
   const record = {
     sn: SN,
     model,
@@ -33,8 +33,9 @@ async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveO
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-optics-"));
   const state = createState();
   state.flags.ready = true;
-  const calls = { opens: [], snapshots: [], stored: 0, dropped: 0, failures: 0 };
+  const calls = { opens: [], snapshots: [], stored: 0, dropped: 0, failures: 0, events: [] };
   const camera = {
+    ...(outputs.length ? { outputResolutions: () => outputs } : {}),
     ...(!legacy ? { views: () => views } : {}),
     openReadable: async (opts) => {
       const feed = new PassThrough();
@@ -85,7 +86,9 @@ async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveO
     eufy,
     eventImageDir: dir,
     eventLog() {},
-    broadcast() {},
+    broadcast(event) {
+      calls.events.push(event);
+    },
     dbg() {},
     SCHEMA_VERSION: 1,
     authStatus: () => ({ state: "ok" }),
@@ -95,10 +98,12 @@ async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveO
     noteStreamOpened() {},
   };
   ctx.cfg.streamBatteryBudgetMs = 12345;
+  ctx.cfg.streamInstantStart = false;
   Object.assign(ctx, createDeviceView(ctx));
   const server = http.createServer((req, res) => void handler(req, res));
   const handler = createHttpHandler(ctx);
   Object.assign(ctx, createWsServer(ctx, server));
+  state.clients.add({ readyState: 1, OPEN: 1, send: (s) => calls.events.push(JSON.parse(s)) });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     server.closeAllConnections();
@@ -124,6 +129,47 @@ async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveO
   return { ctx, calls, camera, dir, base, ws, pull };
 }
 
+test("screen.take and last-screen isolate optics through the advertised WS and HTTP paths", async (t) => {
+  const h = await setup(t);
+  const device = (await h.ws("device.state")).device;
+  assert.deepEqual(
+    device.views.map((v) => v.lastScreen),
+    [`/last-screen/${SN}`, `/last-screen/${SN}?view=1`],
+  );
+  assert.equal((await h.ws("screen.take")).bytes, 12);
+  assert.equal((await h.ws("screen.take", { view: 1 })).bytes, 12);
+  assert.deepEqual(h.calls.snapshots, [undefined, { view: 1 }]);
+  for (const view of [0, 1]) {
+    const response = await fetch(`${h.base}${device.views[view].lastScreen}`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), `jpeg-optic-${view}`);
+    assert.ok(response.headers.get("x-saved-at"));
+  }
+  assert.deepEqual(h.calls.events, [
+    { event: "lastScreenUpdated", deviceSn: SN },
+    { event: "lastScreenUpdated", deviceSn: SN, view: 1 },
+  ]);
+  assert.equal((await h.ws("screen.take", { view: "1" })).ok, false);
+  assert.equal((await h.ws("screen.take", { view: 9 })).ok, false);
+  assert.equal(h.calls.snapshots.length, 2);
+});
+
+test("last-screen rejects malformed and unsupported optics without leaking the primary cache", async (t) => {
+  const h = await setup(t, { views: [0] });
+  await h.ws("screen.take");
+  await fs.writeFile(path.join(h.dir, `last-live-${SN}_view_1.jpg`), "old-secondary");
+  for (const [query, status] of [
+    ["view=1", 404],
+    ["view=-1", 400],
+    ["view=1&view=0", 400],
+  ]) {
+    const response = await fetch(`${h.base}/last-screen/${SN}?${query}`);
+    assert.equal(response.status, status);
+    await response.body.cancel();
+  }
+  assert.equal(h.calls.snapshots.length, 1);
+});
+
 async function until(predicate) {
   for (let i = 0; i < 100; i++) {
     if (predicate()) return;
@@ -139,9 +185,74 @@ test("devices.list and device.state advertise the SDK's views with stable primar
   assert.deepEqual(list.devices[0], single.device);
   assert.equal(single.device.stream, `/stream/${SN}`);
   assert.deepEqual(single.device.views, [
-    { view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}` },
-    { view: 1, id: `${SN}_view_1`, stream: `/stream/${SN}?view=1`, snapshot: `/snapshot/${SN}?view=1` },
+    { view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}`, lastScreen: `/last-screen/${SN}` },
+    {
+      view: 1,
+      id: `${SN}_view_1`,
+      stream: `/stream/${SN}?view=1`,
+      snapshot: `/snapshot/${SN}?view=1`,
+      lastScreen: `/last-screen/${SN}?view=1`,
+    },
   ]);
+  assert.equal(h.calls.opens.length, 0);
+});
+
+test("Full HD flows through advertised sources, HTTP and go2rtc without replacing default views", async (t) => {
+  const h = await setup(t, { outputs: ["1080p"] });
+  const reply = await h.ws("devices.list");
+  const views = reply.devices[0].views;
+  assert.equal(views[0].id, SN);
+  assert.equal(views[1].id, `${SN}_view_1`);
+  assert.equal(views[1].outputs[0].outputResolution, "1080p");
+  assert.equal(views[1].outputs[0].id, `${SN}_view_1_output_1080p`);
+  const start = await h.ws("stream.start", { view: 1, outputResolution: "1080p" });
+  assert.match(start.rtsp, new RegExp(`${SN}_view_1_output_1080p$`));
+  const pulled = await h.pull("?view=1&outputResolution=1080p");
+  assert.equal(pulled.response.status, 200);
+  assert.equal(h.calls.opens[0].opts.outputResolution, "1080p");
+  assert.equal(h.calls.opens[0].opts.view, 1);
+  await pulled.reader.cancel();
+  h.ctx.cfg.go2rtcConfig = path.join(h.dir, "go2rtc.yaml");
+  await writeGo2rtcConfig(h.ctx.cfg, reply.devices);
+  const config = await fs.readFile(h.ctx.cfg.go2rtcConfig, "utf8");
+  for (const source of views.flatMap((view) => [view, ...view.outputs])) {
+    const audioPath = source.stream.replace(/^\/stream\//, "/audio/");
+    assert.ok(
+      config.includes(
+        `  ${source.id}:\n` +
+          `    - ffmpeg:http://127.0.0.1:3000${source.stream}#video=copy#async\n` +
+          `    - http://127.0.0.1:3000${audioPath}\n` +
+          `    - ffmpeg:${source.id}#audio=opus#raw=-af asetpts=N/SR/TB`,
+      ),
+      `matching video, audio and Opus sources for ${source.id}`,
+    );
+  }
+});
+
+test("unsupported or malformed Full-HD selections do not open media or hide behind instant start", async (t) => {
+  const h = await setup(t);
+  h.ctx.cfg.streamInstantStart = true;
+  for (const query of [
+    "?outputResolution=1080p",
+    "?outputResolution=4K",
+    "?outputResolution=1080p&outputResolution=1080p",
+  ]) {
+    const r = await h.pull(query);
+    assert.ok([400, 404].includes(r.response.status));
+  }
+  assert.equal(h.calls.opens.length, 0);
+  assert.equal(h.calls.failures, 0);
+  const start = await h.ws("stream.start", { outputResolution: "1080p" });
+  assert.ok(start.error);
+});
+
+test("a stored Full-HD preview can retain the same optic's native picture without opening media", async (t) => {
+  const h = await setup(t, { outputs: ["1080p"] });
+  await fs.writeFile(path.join(h.dir, `last-live-${SN}_view_1.jpg`), "same-optic-stored");
+  const response = await fetch(`${h.base}/snapshot/${SN}?view=1&outputResolution=1080p&mode=stored`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "same-optic-stored");
+  assert.equal(h.calls.snapshots.length, 0);
   assert.equal(h.calls.opens.length, 0);
 });
 
@@ -149,7 +260,9 @@ test("legacy SDKs and single-view cameras retain one primary source", async (t) 
   for (const opts of [{ legacy: true }, { views: [0], model: "T8P00" }]) {
     const h = await setup(t, opts);
     const result = await h.ws("device.state");
-    assert.deepEqual(result.device.views, [{ view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}` }]);
+    assert.deepEqual(result.device.views, [
+      { view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}`, lastScreen: `/last-screen/${SN}` },
+    ]);
   }
 });
 
@@ -167,8 +280,8 @@ test("go2rtc registers each advertised view without replacing the primary source
   const file = path.join(h.dir, "go2rtc.yaml");
   await writeGo2rtcConfig({ go2rtcConfig: file, selfHost: "127.0.0.1", port: 3000 }, devices);
   const yaml = await fs.readFile(file, "utf8");
-  assert.ok(yaml.includes(`${SN}: ffmpeg:http://127.0.0.1:3000/stream/${SN}#video=copy#async`));
-  assert.ok(yaml.includes(`${SN}_view_1: ffmpeg:http://127.0.0.1:3000/stream/${SN}?view=1#video=copy#async`));
+  assert.ok(yaml.includes(`${SN}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}#video=copy#async`));
+  assert.ok(yaml.includes(`${SN}_view_1:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}?view=1#video=copy#async`));
 });
 
 test("stream.start selects an advertised view and returns URLs without opening video", async (t) => {
@@ -275,6 +388,19 @@ test("an unsupported view cannot read an old per-view cache", async (t) => {
   assert.equal(response.status, 404);
 });
 
+test("instant start primes the primary view only, so an unsupported view still answers 404", async (t) => {
+  const h = await setup(t);
+  h.ctx.cfg.streamInstantStart = true;
+  h.ctx.cfg.streamPlaceholder = true;
+  const invalid = await h.pull("?view=9");
+  assert.equal(invalid.response.status, 404);
+  assert.equal(h.calls.opens.length, 0);
+  const secondary = await h.pull("?view=1");
+  assert.equal(secondary.response.status, 200);
+  assert.equal(secondary.first, "optic-1");
+  await secondary.reader.cancel();
+});
+
 test("selected optics preserve the live-only fallback and generic binary response", async (t) => {
   const h = await setup(t, { liveOnly: true });
   const other = await h.pull("?view=1");
@@ -298,5 +424,7 @@ test("selected optical sources retain configured go2rtc ports", async (t) => {
   await writeGo2rtcConfig({ ...h.ctx.cfg, go2rtcConfig: file }, (await h.ws("devices.list")).devices);
   const yaml = await fs.readFile(file, "utf8");
   for (const port of [11984, 18554, 18555]) assert.ok(yaml.includes(`listen: ":${port}"`));
-  assert.ok(yaml.includes(`${SN}_view_1: ffmpeg:http://${h.ctx.cfg.selfHost}:${h.ctx.cfg.port}/stream/${SN}?view=1`));
+  assert.ok(
+    yaml.includes(`${SN}_view_1:\n    - ffmpeg:http://${h.ctx.cfg.selfHost}:${h.ctx.cfg.port}/stream/${SN}?view=1`),
+  );
 });

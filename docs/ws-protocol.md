@@ -123,6 +123,8 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `model` is the T-code (e.g. `T8410`); `modelName` is the product display name (e.g. `Indoor Cam Pan & Tilt`).
 - `state` is a flat `{ property: value }` map of the device's **current** values; reading it schedules a background refresh, and semantic events (below) push changes between reads.
 - `stream` is present only on devices with live video (cameras/doorbells).
+- `lastScreen` is present on the same devices, on a bridge that serves `GET /last-screen/<sn>` and `screen.take`.
+  A host gates its "last screen" controls on it.
 - `streaming` (cameras/doorbells only) is `true` while a live P2P feed is actually open right now — the
   same signal the `streamState` event carries, so a frontend can seed a "Streaming" sensor from the list.
 - `power` (cameras/doorbells only) is `"battery"` or `"wired"`, decided the way the SDK decides it for its own
@@ -298,6 +300,19 @@ the crop. _(Requires auth.)_
 // ←  { "id": 8, "ok": true, "changed": true }   // changed=false when no newer image is available yet
 ```
 
+### `screen.take`
+
+Take a **fresh still from the camera now** and keep it as its **last screen** (`GET /last-screen/<sn>`,
+`/snapshot?mode=screen`), then broadcast `lastScreenUpdated`. Backs a manual "Take Screenshot" control.
+A battery camera is woken for it (10-20 s), so give the call a long timeout. The bridge never calls this
+on a timer; besides this command, only watching the camera live updates the last screen. On failure
+(no picture, not a camera) the previous last screen is kept and nothing is broadcast. _(Requires auth.)_
+
+```jsonc
+// →  { "id": 9, "cmd": "screen.take", "sn": "EXAMPLE-CAM-0001" }
+// ←  { "id": 9, "ok": true, "bytes": 48213 }
+```
+
 ### `config.get` / `config.set`
 
 Read or change the **cloud poll interval** (`pollMs`, milliseconds) at runtime — how often the bridge
@@ -416,11 +431,17 @@ Each carries the SDK's event payload (typically `deviceSn` / `stationSn` plus ev
 `propertyChanged` carries `deviceSn`, `property`, and, when available, the new `value`.
 If `value` is absent, consumers should re-read state rather than inventing a value.
 
+`armingModeChanged` carries `deviceSn` and, when the station's mode can be read, `mode`: the guard mode it
+switched to, as the wire integer `device.state` reports for `armingMode` (`0` away, `1` home, `63` disarmed,
+…). The SDK's own event has no value; the bridge reads it back from the device. If `mode` is absent, re-read
+state.
+
 ```json
 { "event": "motion", "deviceSn": "EXAMPLE-CAM…", "stationSn": "EXAMPLE-HB…" }
 { "event": "contactState", "deviceSn": "EXAMPLE-SENSOR…", "open": true }
 { "event": "batteryLevel", "deviceSn": "EXAMPLE-CAM…", "to": "74" }
 { "event": "doorbellPress", "deviceSn": "EXAMPLE-DOORBELL…" }
+{ "event": "armingModeChanged", "deviceSn": "EXAMPLE-HB…", "mode": 63 }
 ```
 
 Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `doorbellPress`, `petDetection`,
@@ -501,12 +522,40 @@ and implements them; registration alone does not establish hardware support for 
 
 ### Endpoint reference
 
-| method + path        | returns                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `GET /healthz`       | `{ ok, schemaVersion, bridgeId, auth: { state }, streaming: [sn,…] }` — always available (even before auth) |
-| `GET /snapshot/<sn>` | a JPEG still (`image/jpeg`). _Requires auth._                                                               |
-| `GET /stream/<sn>`   | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. _Requires auth._                 |
-| `GET /clip/<sn>`     | the latest detection's HomeBase 2 recording (`video/mp4`). _Requires auth._                                 |
+Each advertised optical view also carries `lastScreen`, for example
+`/last-screen/<sn>?view=1`. `screen.take` accepts the same optional integer `view`;
+it captures only that advertised optic and updates its own retained picture.
+`lastScreenUpdated` includes `view` for non-primary optics. Omission still means
+view 0, preserving the existing primary URL, command, cache and event shape.
+The retained endpoint validates secondary views and never wakes the camera or
+substitutes an image from a different optic. Live-view saves announce the selected
+optic too. Event thumbnails remain per physical device.
+
+| method + path           | returns                                                                                                              |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `GET /healthz`          | `{ ok, schemaVersion, bridgeId, auth: { state }, streaming: [sn,…] }` — always available (even before auth)          |
+| `GET /snapshot/<sn>`    | a JPEG still (`image/jpeg`). _Requires auth._                                                                        |
+| `GET /stream/<sn>`      | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. _Requires auth._                          |
+| `GET /audio/<sn>`       | live ADTS AAC-LC (`audio/aac`); `?view=` selects the same advertised optic as video. No supported audio returns 404. |
+| `GET /clip/<sn>`        | the latest detection's HomeBase 2 recording (`video/mp4`). _Requires auth._                                          |
+| `GET /last-screen/<sn>` | the last picture someone watched live (`image/jpeg`, header `x-saved-at`); 404 until watched once. _Requires auth._  |
+
+**A primed `/stream` has no error status.** With `STREAM_INSTANT_START` on (the default) the bridge answers
+`200` at once for the primary view and sends the last live keyframe while the camera wakes. A failure
+after that point (the camera cannot be reached, it has no live video) can no longer be a status code or
+a JSON error: the bridge ends the connection instead, and go2rtc reconnects. A direct `/stream` consumer
+must treat a connection that ends early as that failure. Set `STREAM_INSTANT_START=0` to get the status
+codes back. A failure backoff (`503`), an idle suspension (`503`) and a secondary `?view=` are never primed,
+so they keep their status codes.
+
+**`/audio` is primed the same way** once the bridge has heard the camera's live audio: it answers `200` at
+once with silence in that audio's format (AAC-LC rate and channel count, from the camera's last live ADTS
+header, kept in the data directory as `last-audio-<sn>.json`), one frame per 1024 samples in real time, until
+the live audio takes over. go2rtc dials a camera's sources in turn, so without this an `/audio` waiting for a
+waking camera's first frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never heard
+here waits for its first frame as before (or answers `404`). If the live audio's format differs from the
+silence, or the camera turns out to send no AAC-LC, the bridge ends the connection: go2rtc reconnects, and the
+next request is primed with the new format, or waits and answers `404`.
 
 The bridge does not infer cloud-poll health from device-event silence; `ok` means the HTTP endpoint answered.
 
@@ -515,13 +564,47 @@ the automatic battery-capability policy, `?mode=stored` to avoid live acquisitio
 persisted imagery, or `?mode=live` to attempt live acquisition first while retaining stored/persisted
 fallback behavior. The mode applies only to that request and does not modify `SNAPSHOT_LIVE` or other
 bridge configuration. `mode=live` is an acquisition preference, not a guarantee that the returned
-JPEG came from the live attempt. Invalid, empty, or duplicate `mode` parameters return HTTP 400.
+JPEG came from the live attempt. `?mode=screen` answers with the **last screen** — the last picture
+someone watched live (`GET /last-screen/<sn>`) — even when a later event thumbnail exists, never waking
+the camera; a camera never watched falls back to the newest picture on disk, and 404 when there is none.
+Invalid, empty, or duplicate `mode` parameters return HTTP 400.
+
+**Last screen vs last event.** Two pictures are kept per camera: the last event thumbnail
+(`GET /event-image/<sn>`, refreshed on detections, broadcast as `eventImageUpdated`) and the last screen
+(`GET /last-screen/<sn>`, saved while a `/stream` runs — ~5 s in, every 30 s, and when it ends — broadcast as
+`{ "event": "lastScreenUpdated", "deviceSn": "…" }` after each save). Without a mode `/snapshot` serves
+whichever of the two is newer.
 
 `GET /clip/<sn>` downloads the recording the camera's latest push named, over the station's P2P session
 (the camera is not woken), and muxes it with ffmpeg. It waits until `CLIP_SETTLE_MS` has passed since
 that push, then keeps the clip until the next one. It answers 404 on a camera without stored recordings
-(anything but a HomeBase 2 camera), 409 when no push has named a recording since the bridge started, and
-502 with the SDK's `reason` when the download fails.
+(one attached to a station other than a HomeBase 2 or HomeBase 3), 409 when no push has named a recording
+since the bridge started, and 502 with the SDK's `reason` when the download fails. An H.265 recording is
+muxed with the `hev1` tag.
+
+`GET /recordings/<sn>` lists a HomeBase 3 camera's recordings from the station's own
+`history_record_info` table, newest first:
+`{ "recordings": [{ "name": "20260101120041", "cipherId": 0, "start": "2026-01-01T18:00:41.000Z", "end": "…", "frames": 652, "trigger": 4 }] }`.
+The station answers that table read with the current day's rows only. `name` is the station-local
+`yyyyMMddHHmmss` stamp the recording is stored under; `start` and `end` are UTC; `trigger` is the row's
+`trigger_type` (2 motion, 4 person). `GET /recording/<sn>/<name>.mp4` downloads one recording by name and
+answers it as an mp4. Any recording still on the station can be fetched, not only today's. It answers 400
+for a name that is not a stamp, 404 for one the station no longer holds (`reason: "no-data"`), and 502 with
+the SDK's `reason` when the download fails. `?cipher=<id>` passes the `cipherId` the list gives, which a
+HomeBase 2 needs and a HomeBase 3 ignores.
+
+With `RECORDINGS_DIR` set, the bridge saves every recording a HomeBase 3 lists to that folder as
+`<camera serial>/<YYYYMMDDTHHMMSSZ>.mp4`, named for its UTC start. It reads each station's list every
+`RECORDINGS_POLL_MS` and once more just before the station's midnight, downloads each recording
+`RECORDINGS_SETTLE_MS` after it ends, and skips one already saved. Recordings still to save are kept in
+`.queue.json` in that folder, so a restart or a day change does not drop them. A recording whose download
+fails three times (the station no longer holding it included) is given up on; a failure to write it (a full
+disk, a missing mount) is retried. A recording still unsaved two weeks after it started, past the station's
+retention, leaves the queue. A camera's
+recordings wait while its live view is open. Each file is written under a hidden `.<name>.part` name and
+renamed when complete. With `RECORDINGS_OLD_DIR` set, a saved recording older than `RECORDINGS_OLD_DAYS` is
+copied to that folder at the same path, then removed from `RECORDINGS_DIR`. Nothing moves when one folder is
+inside the other.
 
 go2rtc (bundled) turns `/stream/<sn>` into RTSP / WebRTC / MSE / HLS, so the frontend never speaks the
 raw video protocol.
@@ -538,4 +621,8 @@ raw video protocol.
   (`CMD_INDOOR_PAN_CALIBRATION` 6017 / `CMD_OUTDOOR_PAN_CALIBRATION` 6251) is the notable one.
 - Guard / station security mode (arm home/away/disarm).
 - Per-device event subscription/filtering (events broadcast to all clients).
-- Audio / recording / timelapse.
+- Audio / timelapse.
+
+### Live audio
+
+`/audio/<sn>` joins the shared SDK live source. It serves AAC-LC only; other audio codecs and a video stream without audio receive 404 without arming video backoff. The first supported frame may take up to 20 seconds, so cold-start RTSP timing must be qualified independently of a successful audio-only decode. Audio is not video and never updates the kept picture.
