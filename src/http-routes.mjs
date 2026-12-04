@@ -75,8 +75,22 @@ export function createHttpHandler(ctx) {
   const { cfg, eufy, SCHEMA_VERSION, eventImageDir } = ctx;
   // Per-camera P2P client for /stream. Production uses the module cache in streams.mjs; ctx may
   // supply its own so the route can be driven without a login (tests).
-  const openStreamClient = ctx.streamClientFor ?? streamClientFor;
-  const dropClient = ctx.dropStreamClient ?? dropStreamClient;
+  // A standalone camera is its own station (`stationSn === sn`), so no sibling camera shares its P2P
+  // session. Opening a second client alongside the control client (`eufy`) creates a competing P2P
+  // session that single-session standalone devices drop; reuse `eufy` for own-station devices and
+  // never pass a control-client lease to `dropClient`.
+  const dedicatedStreamClient = ctx.streamClientFor ?? streamClientFor;
+  const dropDedicatedClient = ctx.dropStreamClient ?? dropStreamClient;
+  const controlLeases = new WeakSet();
+  const isOwnStation = (sn) => Boolean(eufy && sn && eufy.deviceState?.(sn)?.stationSn === sn);
+  const openStreamClient = (sn, c) => {
+    if (!isOwnStation(sn)) return dedicatedStreamClient(sn, c);
+    const lease = Promise.resolve(eufy);
+    controlLeases.add(lease);
+    return lease;
+  };
+  const dropClient = (sn, lease) =>
+    (lease && controlLeases.has(lease)) || isOwnStation(sn) ? false : dropDedicatedClient(sn, lease);
   const { flags } = ctx.state;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = ctx.state;
   // Every /stream request owns its own entry. Requests for one camera overlap briefly when ffmpeg
