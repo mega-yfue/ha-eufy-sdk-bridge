@@ -14,6 +14,14 @@ import { dirname } from "node:path";
 // would miss a camera the SDK downgrades to "other" for sitting behind a HomeBase (not direct P2P).
 const isCamera = (d) => Boolean(d.stream);
 
+/**
+ * Whether a generated go2rtc source includes this view's live audio (the `/audio`
+ * URL and the Opus loopback). This branch always does: there is no env that drops
+ * it. `cfg.liveAudio === false` is the off switch, used by tests and honoured here
+ * so a summary cannot advertise audio the YAML left out.
+ */
+export const restreamCarriesLiveAudio = (cfg) => cfg?.liveAudio !== false;
+
 // Models whose raw feed codec is known, so ffmpeg is told the format instead of probing for it.
 const H264_MODELS = ["T8400", "T8410"];
 const HEVC_MODELS = ["T8170"]; // SoloCam S340 (verified HEVC Annex-B)
@@ -51,11 +59,15 @@ export async function writeGo2rtcConfig(cfg, devices) {
         : "";
     for (const view of d.views ?? [{ id: d.sn, stream: d.stream }]) {
       const base = `http://${cfg.selfHost}:${cfg.port}`;
-      const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
       lines.push(`  ${view.id}:`);
       lines.push(`    - ffmpeg:${base}${view.stream}#video=copy#async${input}`);
-      lines.push(`    - ${base}${audioPath}`);
-      lines.push(`    - ffmpeg:${view.id}#audio=opus#raw=-af asetpts=N/SR/TB`);
+      // Live audio is a second source. Without it the restream is video-only, and
+      // `restreamAudio` on the device summary stays false (see restream-audio.mjs).
+      if (restreamCarriesLiveAudio(cfg)) {
+        const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
+        lines.push(`    - ${base}${audioPath}`);
+        lines.push(`    - ffmpeg:${view.id}#audio=opus#raw=-af asetpts=N/SR/TB`);
+      }
     }
   }
   const yaml = lines.join("\n") + "\n";
