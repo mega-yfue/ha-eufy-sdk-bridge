@@ -162,6 +162,7 @@ export function createBoot(ctx) {
       console.log(`[bridge] ready — ${summaries.length} devices, ${cams.length} camera stream(s)`);
       await logCameraChannelMap(eufy, cams).catch(() => {});
       ctx.broadcast({ event: "ready", schemaVersion: SCHEMA_VERSION });
+      void ctx.startStationStorage?.(); // a HomeBase 3's drive figures (station-storage.mjs)
       // Both read the P2P DB via a shared `dbChunk` stream — run sequentially so their accumulators don't
       // cross-contaminate. Non-blocking so `ready` isn't held up.
       void (async () => {

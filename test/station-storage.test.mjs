@@ -1,0 +1,224 @@
+// A HomeBase 3's drive figures become station properties (bridge#238): read with the SDK's
+// readStationStorage, merged into the station's state and property manifest, and broadcast when they move.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { loadConfig } from "../src/config.mjs";
+import { createState } from "../src/state.mjs";
+import { createDeviceView } from "../src/device-view.mjs";
+import { createStationStorage, driveProperties } from "../src/station-storage.mjs";
+
+const env = { EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" };
+const DRIVE = { drive: { sizeMiB: 953869, videoSizeMiB: 899752, videoUsedMiB: 800489 } };
+
+function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}) {
+  const calls = [];
+  const sent = [];
+  const eufy = {
+    getDevices: async () =>
+      devices ?? [
+        { sn: "HB3A", model: "T8030" },
+        { sn: "CAM1", model: "T8160", stationSn: "HB3A" },
+        { sn: "HB2A", model: "T8010" },
+      ],
+  };
+  if (sdk)
+    eufy.readStationStorage = async (sn) => {
+      calls.push(sn);
+      return read(sn);
+    };
+  const ctx = {
+    cfg: loadConfig({ ...env, ...vars }).cfg,
+    eufy,
+    state: createState(),
+    broadcast: (msg) => sent.push(msg),
+  };
+  Object.assign(ctx, createStationStorage(ctx), createDeviceView(ctx));
+  return { ctx, calls, sent };
+}
+
+/** A station Device as the view reads it: no SDK properties of its own unless given. */
+const station = (sn, model, properties = []) => ({
+  sn,
+  properties,
+  getProperties: () => Object.fromEntries(properties.map((p) => [p.name, { value: p.value }])),
+  describe: () => ({ sn, model, details: [] }),
+});
+
+test("driveProperties: size, free as the app counts it, used, and percent used, in MiB", () => {
+  assert.deepEqual(driveProperties(DRIVE.drive), {
+    driveSize: 953869,
+    driveFree: 99263,
+    driveUsed: 854606,
+    driveUsedPercent: 89.6,
+  });
+});
+
+test("driveProperties: only the size from a zero size, an area larger than the drive, or more recorded than the area", () => {
+  assert.deepEqual(driveProperties({ sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 }), { driveSize: 0 });
+  assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 }), { driveSize: 100 });
+  assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 50, videoUsedMiB: 60 }), { driveSize: 100 });
+});
+
+test("poll: reads only HomeBase 3 stations, and the station's state carries the drive figures", async () => {
+  const { ctx, calls } = setup();
+  await ctx.pollStationStorage();
+  assert.deepEqual(calls, ["HB3A"]);
+  assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {
+    driveSize: 953869,
+    driveFree: 99263,
+    driveUsed: 854606,
+    driveUsedPercent: 89.6,
+  });
+  assert.deepEqual(ctx.propertyState(station("HB2A", "T8010")), {});
+});
+
+test("poll: reads the stations one after another", async () => {
+  let open = 0;
+  let most = 0;
+  const { ctx, calls } = setup({
+    devices: [
+      { sn: "HB3A", model: "T8030" },
+      { sn: "HB3B", model: "T8030" },
+    ],
+    read: async () => {
+      most = Math.max(most, ++open);
+      await new Promise((r) => setTimeout(r, 5));
+      open--;
+      return DRIVE;
+    },
+  });
+  await ctx.pollStationStorage();
+  assert.deepEqual(calls, ["HB3A", "HB3B"]);
+  assert.equal(most, 1);
+});
+
+test("specs: a HomeBase 3 declares the drive properties before the first read, reported once read", async () => {
+  const { ctx } = setup();
+  const before = ctx.propertySpecs(station("HB3A", "T8030"));
+  assert.deepEqual(
+    before.map((p) => [p.name, p.type, p.unit, p.kind, p.writable, p.reported]),
+    [
+      ["driveSize", "number", "MiB", "megabytes", false, undefined],
+      ["driveUsed", "number", "MiB", "megabytes", false, undefined],
+      ["driveFree", "number", "MiB", "megabytes", false, undefined],
+      ["driveUsedPercent", "number", "%", "percent", false, undefined],
+    ],
+  );
+  await ctx.pollStationStorage();
+  assert.deepEqual(
+    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => p.reported),
+    [true, true, true, true],
+  );
+  assert.deepEqual(ctx.propertySpecs(station("HB2A", "T8010")), []);
+});
+
+test("specs: a property the SDK already reports keeps the SDK's spec and value", async () => {
+  const { ctx } = setup();
+  await ctx.pollStationStorage();
+  const dev = station("HB3A", "T8030", [{ name: "driveSize", type: "number", writable: false, value: 1 }]);
+  assert.equal(ctx.propertyState(dev).driveSize, 1);
+  assert.equal(ctx.propertySpecs(dev).filter((p) => p.name === "driveSize").length, 1);
+  assert.equal(ctx.propertySpecs(dev)[0].unit, undefined);
+});
+
+test("a station with no drive keeps the four declared, reported false, with no values", async () => {
+  const { ctx } = setup({ read: async () => ({}) });
+  await ctx.pollStationStorage();
+  assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {});
+  assert.deepEqual(
+    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
+    [
+      ["driveSize", false],
+      ["driveUsed", false],
+      ["driveFree", false],
+      ["driveUsedPercent", false],
+    ],
+  );
+});
+
+test("a size-only read reports the size and leaves the other three unreported", async () => {
+  const { ctx } = setup({ read: async () => ({ drive: { sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 } }) });
+  await ctx.pollStationStorage();
+  assert.deepEqual(
+    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => p.reported),
+    [true, false, false, false],
+  );
+});
+
+test("broadcasts propertyChanged for each figure that moved, and nothing when none did", async () => {
+  let report = DRIVE;
+  const { ctx, sent } = setup({ read: async () => report });
+  await ctx.pollStationStorage();
+  assert.equal(sent.length, 4);
+  sent.length = 0;
+  await ctx.pollStationStorage();
+  assert.deepEqual(sent, []);
+  report = { drive: { ...DRIVE.drive, videoUsedMiB: 800589 } };
+  await ctx.pollStationStorage();
+  assert.deepEqual(sent, [
+    { event: "propertyChanged", deviceSn: "HB3A", property: "driveUsed", value: 854706 },
+    { event: "propertyChanged", deviceSn: "HB3A", property: "driveFree", value: 99163 },
+  ]);
+  sent.length = 0;
+  report = {}; // the drive was taken out
+  await ctx.pollStationStorage();
+  assert.equal(sent.length, 4);
+  assert.ok(sent.every((m) => m.value === null));
+});
+
+test("a failed read keeps the last figures and is logged once until a read succeeds", async (t) => {
+  const logs = t.mock.method(console, "log", () => {});
+  let fail = false;
+  const { ctx, sent } = setup({
+    read: async () => {
+      if (fail) throw new Error("readStorageInfo: HB3A sent no storage report");
+      return DRIVE;
+    },
+  });
+  await ctx.pollStationStorage();
+  fail = true;
+  sent.length = 0;
+  await ctx.pollStationStorage();
+  await ctx.pollStationStorage();
+  assert.equal(ctx.propertyState(station("HB3A", "T8030")).driveSize, 953869);
+  assert.deepEqual(sent, []);
+  const failures = () => logs.mock.calls.filter((c) => c.arguments.join(" ").includes("failed")).length;
+  assert.equal(failures(), 1);
+  fail = false;
+  await ctx.pollStationStorage();
+  fail = true;
+  await ctx.pollStationStorage();
+  assert.equal(failures(), 2);
+});
+
+test("an SDK without readStationStorage reads nothing and declares nothing", async () => {
+  const { ctx } = setup({ sdk: false });
+  await ctx.startStationStorage();
+  await ctx.pollStationStorage();
+  assert.equal(ctx.state.timers.stationStorage, null);
+  assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
+});
+
+test("STATION_STORAGE_POLL_MS: 30 min by default, 0 turns the read off, anything else invalid keeps the default", async () => {
+  assert.equal(loadConfig(env).cfg.stationStoragePollMs, 1_800_000);
+  assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "600000" }).cfg.stationStoragePollMs, 600_000);
+  assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "soon" }).cfg.stationStoragePollMs, 1_800_000);
+  assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "0" }).cfg.stationStoragePollMs, 0);
+  const { ctx, calls } = setup({ vars: { STATION_STORAGE_POLL_MS: "0" } });
+  await ctx.startStationStorage();
+  assert.deepEqual(calls, []);
+  assert.equal(ctx.state.timers.stationStorage, null);
+  assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
+});
+
+test("start: one timer, with a first read right away", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  t.mock.method(console, "log", () => {});
+  const { ctx, calls } = setup();
+  await ctx.startStationStorage();
+  await ctx.startStationStorage();
+  assert.deepEqual(calls, ["HB3A"]);
+  assert.ok(ctx.state.timers.stationStorage);
+  clearInterval(ctx.state.timers.stationStorage);
+});

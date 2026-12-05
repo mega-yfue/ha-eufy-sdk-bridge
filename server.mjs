@@ -35,6 +35,7 @@ import { createSolix } from "./src/solix.mjs";
 import { createClips } from "./src/clip.mjs";
 import { createRecordings } from "./src/recordings.mjs";
 import { createRecordingArchive } from "./src/recording-archive.mjs";
+import { createStationStorage } from "./src/station-storage.mjs";
 import { createHttpHandler } from "./src/http-routes.mjs";
 import { createWsServer } from "./src/ws-server.mjs";
 import { closeStreamClients } from "./streams.mjs";
@@ -85,6 +86,7 @@ Object.assign(
   createClips(ctx),
   createRecordings(ctx),
   createRecordingArchive(ctx),
+  createStationStorage(ctx),
 );
 
 const httpServer = http.createServer(createHttpHandler(ctx));
@@ -147,6 +149,8 @@ async function shutdown() {
   clearInterval(timers.recordings);
   clearTimeout(timers.recordingsMidnight);
   timers.recordings = timers.recordingsMidnight = null; // a sweep still finishing plans no further read
+  clearInterval(timers.stationStorage);
+  timers.stationStorage = null;
   flags.go2rtcProc?.kill();
   await closeStreamClients();
   await ctx.stopSolix?.();
