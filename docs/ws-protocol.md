@@ -449,6 +449,11 @@ Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `do
 `vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `contactState`,
 `batteryLevel`, `batteryAlert`, `ptzNotify`, `smartLightState`.
 
+The bridge also emits `lockActivity` for discrete C220 (T8506) actions received over MQTT. It includes
+`deviceSn`, numeric `eventType`, `locked`, `method`, `source: "mqtt"`, and `occurredAt` (UTC ISO
+timestamp) when the notification provides a valid clock. Treat this as an activity record; the
+existing `lockState` feed still supplies bolt state. MQTT activity excludes user identities.
+
 ### Anker Solix events
 
 Present only when Solix is configured (`SOLIX_*`).

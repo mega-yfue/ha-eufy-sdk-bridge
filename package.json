@@ -20,7 +20,9 @@
   },
   "dependencies": {
     "@mega-yfue/eufy-sdk": "0.6.0",
+    "mqtt": "5.16.1",
     "node-datachannel": "^0.33.4",
+    "protobufjs": "8.8.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {
