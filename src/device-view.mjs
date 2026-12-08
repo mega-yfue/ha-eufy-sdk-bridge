@@ -1,6 +1,7 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
+import { sockIdentity, sockProfile, sockPropertySpecs, sockState } from "./smart-sock.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
 // the go2rtc camera registration both read, so a camera is "a device describeDevice gave a `stream`",
@@ -46,6 +47,31 @@ export function createDeviceView(ctx) {
   async function describeDevice(sn) {
     const dev = await eufy.getDevice(sn);
     const m = dev.describe();
+    const care = sockProfile(m.model);
+    if (care) {
+      const station = stationOf(dev, m.sn);
+      const reachability = liveness(m.sn, station.stationSn, undefined);
+      const info = dev.info?.();
+      // An SDK session exists for the base's own serial. This says only whether the
+      // bridge has a peer link open; absence of a link is not a sock/baby status.
+      const sessions = eufy.getP2pSessions?.();
+      const linked = sessions ? sessions.get(m.sn)?.isConnected === true : undefined;
+      return {
+        sn: m.sn,
+        name: m.name,
+        model: m.model,
+        modelName: m.modelName,
+        ...care,
+        ...sockIdentity(info),
+        ...station,
+        ...reachability,
+        state: {
+          ...sockState(m.model, propertyState(dev), info, reachability.lastSeenMs, linked),
+          ...(m.model === "T8340" && ctx.sockTelemetry?.(m.sn)),
+        },
+        canReboot: false,
+      };
+    }
     const isCamera = m.capabilities.includes("camera") || m.capabilities.includes("video");
     const station = stationOf(dev, m.sn); // {} | { stationSn }
     return {
@@ -180,6 +206,7 @@ export function createDeviceView(ctx) {
 
   /** Keep the SDK's read metadata and capability namespaces, without re-deriving a second schema. */
   function decodedProperties(dev, manifest = dev.describe()) {
+    if (sockProfile(manifest.model)) return { bound: manifest.bound, details: [] };
     return {
       bound: manifest.bound,
       details: readSurfaces(manifest).map(({ capability, accessor, reads }) => ({
@@ -196,6 +223,8 @@ export function createDeviceView(ctx) {
    * without knowing eufy wire ids. Wire-only fields (paramType, decode, aliases) are omitted.
    */
   function propertySpecs(dev) {
+    const care = sockPropertySpecs(dev.describe?.().model);
+    if (care) return care;
     const reported = (dev.properties ?? []).map((p) => ({
       name: p.name,
       type: p.type, // "bool" | "number" | "string" | "enum"

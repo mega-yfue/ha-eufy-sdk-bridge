@@ -9,6 +9,7 @@ import path from "node:path";
 import { rosterEntry, firstJsonObject } from "./faces.mjs";
 import { storedThumbnailSeenAt } from "./stored-thumbnail.mjs";
 import { createStationSilenceGuard } from "./station-silence.mjs";
+import { isSockSerial } from "./smart-sock.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -78,7 +79,7 @@ export function createWarmup(ctx) {
    * wasted at best and disturb that camera's stream at worst.
    */
   function stationSessions() {
-    return new Map([...eufy.getP2pSessions()].filter(([key]) => !String(key).includes("#live:")));
+    return new Map([...eufy.getP2pSessions()].filter(([key]) => !String(key).includes("#live:") && !isSockSerial(key)));
   }
 
   /**

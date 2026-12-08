@@ -30,6 +30,7 @@ import { createWarmup } from "./src/warmup.mjs";
 import { createStreamIdle } from "./src/stream-idle.mjs";
 import { createWatchdog } from "./src/watchdog.mjs";
 import { createAuth } from "./src/auth.mjs";
+import { createSockTelemetry } from "./src/smart-sock.mjs";
 import { createBoot } from "./src/boot.mjs";
 import { createSolix } from "./src/solix.mjs";
 import { createClips } from "./src/clip.mjs";
@@ -81,6 +82,7 @@ Object.assign(
   createWatchdog(ctx),
   createAuth(ctx),
   createBoot(ctx),
+  createSockTelemetry(ctx),
   createSolix(ctx),
   createClips(ctx),
   createRecordings(ctx),
@@ -148,6 +150,7 @@ async function shutdown() {
   clearTimeout(timers.recordingsMidnight);
   timers.recordings = timers.recordingsMidnight = null; // a sweep still finishing plans no further read
   flags.go2rtcProc?.kill();
+  ctx.stopSockTelemetry();
   await closeStreamClients();
   await ctx.stopSolix?.();
   await eufy.disconnect?.();

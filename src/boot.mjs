@@ -8,6 +8,7 @@ import { pushFieldSummary } from "./push-trace.mjs";
 import { createArmingConfirm } from "./arming-confirm.mjs";
 import { RECORD_TRIGGER_PERSON } from "./config.mjs";
 import { withArmingMode } from "./arming-mode.mjs";
+import { isSockSerial, sockPropertySpecs, sockReportTime } from "./smart-sock.mjs";
 
 // #35 night-vision upgrade timings. The person classification of a recording lands a few seconds after
 // the motion push, so wait before reading the record; dedup a real person push for the same device.
@@ -120,8 +121,41 @@ export function createBoot(ctx) {
           ...ctx.enrichPersonName("personDetected", { deviceSn: sn, person_id: -1, source: "record-upgrade" }),
         });
       };
+      if (ctx.receiveSockFrame) eufy.on("p2p", ctx.receiveSockFrame);
+      const sockReportTimes = new Map();
+      const publishSockProperty = (deviceSn, property, value) =>
+        ctx.broadcast({ event: "propertyChanged", deviceSn, property, value });
+      eufy.on("deviceState", (report) => {
+        if (!isSockSerial(report?.sn) || !(report.lastSeenMs > (sockReportTimes.get(report.sn) ?? 0))) return;
+        const time = sockReportTime(report.lastSeenMs);
+        if (!time) return;
+        sockReportTimes.set(report.sn, report.lastSeenMs);
+        publishSockProperty(report.sn, "lastSeen", time);
+      });
+      for (const [event, on] of [
+        ["p2pConnect", true],
+        ["p2pClose", false],
+      ]) {
+        eufy.on(event, (sn) => {
+          if (typeof sn !== "string" || !sn.startsWith("T8351")) return;
+          publishSockProperty(sn, "localBridgeLink", on);
+          if (!on) ctx.sockBaseClosed?.(sn);
+        });
+      }
       for (const e of FORWARDED_EVENTS)
         eufy.on(e, (payload) => {
+          const serial = payload?.deviceSn ?? payload?.sn;
+          if (isSockSerial(serial)) {
+            if (e !== "propertyChanged") return;
+            const isBase = serial.startsWith("T8351");
+            if (payload.property === (isBase ? "hubUpgrade" : "devUpgrade") && typeof payload.value === "boolean") {
+              publishSockProperty(serial, "firmwareUpdating", payload.value);
+              return;
+            }
+            if (!isBase && Object.hasOwn(ctx.sockTelemetry?.(serial) ?? {}, payload.property)) return;
+            const profile = sockPropertySpecs(serial.slice(0, 5));
+            if (!profile.some(({ name }) => name === payload.property)) return;
+          }
           ctx.noteActivity?.(payload?.deviceSn); // any inbound event = the device is alive right now
           const detection = DETECTION_EVENTS.has(e);
           if (e === "personDetected" && payload?.deviceSn) recentPerson.set(payload.deviceSn, Date.now());
@@ -153,6 +187,7 @@ export function createBoot(ctx) {
       // a `stream`, NOT deviceClass==="camera" (the SDK downgrades a camera behind a HomeBase to "other"),
       // so go2rtc registers exactly the cameras HA shows.
       const summaries = await ctx.deviceList();
+      ctx.setSockDevices?.(summaries);
       const cams = await writeGo2rtcConfig(cfg, summaries);
       startGo2rtc();
       flags.ready = true;

@@ -4,6 +4,7 @@
 // request handler; server.mjs wraps it in http.createServer.
 import fs from "node:fs";
 import path from "node:path";
+import { isSockSerial } from "./smart-sock.mjs";
 import { streamClientFor, dropStreamClient, isSupersededStreamClient } from "../streams.mjs";
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "./live-still.mjs";
 import { liveFeedOpener } from "./live-feed.mjs";
@@ -220,6 +221,9 @@ export function createHttpHandler(ctx) {
     }
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
 
+    if (isSockSerial(sn) && ["stream", "snapshot", "event-image", "clip", "audio", "last-screen"].includes(kind)) {
+      return json(res, 404, { error: "no media on this device" });
+    }
     let view = 0;
     let outputResolution;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {

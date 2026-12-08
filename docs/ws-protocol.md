@@ -133,6 +133,12 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `canReboot` is `true` on HomeBase/station devices, which accept `device.reboot`.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 
+#### Smart Sock and Sock Base
+
+The T8340 Smart Sock and T8351 Sock Base advertise read-only telemetry. The wearable reports battery, charging, signal strength, heart rate, blood oxygen, movement, wear and sleep fields when provided. The base reports its local link status. Neither advertises a media stream.
+
+The bridge publishes live samples as `propertyChanged` events and exposes their latest values in `device.state`. A disconnected base or a sample gap of 25 seconds clears live fields to `null`; `lastLiveSample` retains the time of the last sample. If a connected base stops forwarding samples for about a minute, the bridge retries that base connection with backoff. The base link alone does not indicate that the wearable is reporting.
+
 #### Decoded readings (additive, schema 1)
 
 Each summary also includes `decodedState`, grouped by the SDK capability accessor and then its read

@@ -8,6 +8,17 @@ import { SOLIX_CONTROLS, SOLIX_DISABLED } from "./solix.mjs";
 import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, validView } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
+import { isSockSerial } from "./smart-sock.mjs";
+
+const CAMERA_OR_WRITE = new Set([
+  "device.set",
+  "device.action",
+  "device.reboot",
+  "event.refresh",
+  "screen.take",
+  "stream.start",
+  "stream.stop",
+]);
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
@@ -112,6 +123,10 @@ export function createWsServer(ctx, httpServer) {
       // Everything else that isn't auth/Solix-status needs an authenticated eufy session.
       if (AUTHED_COMMANDS.has(cmd) && !flags.ready) {
         return fail("not authenticated — query auth.status and complete 2FA/captcha first");
+      }
+
+      if (isSockSerial(msg.sn) && CAMERA_OR_WRITE.has(cmd)) {
+        return fail("Smart Sock and Sock Base support read-only telemetry");
       }
 
       switch (cmd) {
