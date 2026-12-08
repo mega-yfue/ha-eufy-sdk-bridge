@@ -156,6 +156,11 @@ export function createBoot(ctx) {
       const cams = await writeGo2rtcConfig(cfg, summaries);
       startGo2rtc();
       flags.ready = true;
+      try {
+        ctx.startLockActivity?.(summaries);
+      } catch {
+        console.warn("[bridge] could not start C220 activity subscription");
+      }
       timers.watchdog ??= setInterval(() => void ctx.watchdogTick(), 2 * 60_000);
       if (cfg.streamIdleMs) timers.streamIdle ??= setInterval(() => ctx.streamIdleTick(), 30_000);
       if (cfg.rtspIdleOffMs) timers.rtspIdle ??= setInterval(() => void ctx.rtspIdleSweep(), 60_000);
