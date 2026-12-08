@@ -32,6 +32,7 @@ import { createWatchdog } from "./src/watchdog.mjs";
 import { createAuth } from "./src/auth.mjs";
 import { createBoot } from "./src/boot.mjs";
 import { createGo2rtcRegistry } from "./src/go2rtc-registry.mjs";
+import { createLockActivity } from "./src/lock-activity.mjs";
 import { createSolix } from "./src/solix.mjs";
 import { createClips } from "./src/clip.mjs";
 import { createRecordings } from "./src/recordings.mjs";
@@ -83,6 +84,7 @@ Object.assign(
   createAuth(ctx),
   createGo2rtcRegistry(ctx),
   createBoot(ctx),
+  createLockActivity(ctx),
   createSolix(ctx),
   createClips(ctx),
   createRecordings(ctx),
@@ -151,6 +153,7 @@ async function shutdown() {
   clearTimeout(timers.recordingsMidnight);
   timers.recordings = timers.recordingsMidnight = null; // a sweep still finishing plans no further read
   flags.go2rtcProc?.kill();
+  await ctx.stopLockActivity();
   await closeStreamClients();
   await ctx.stopSolix?.();
   await eufy.disconnect?.();

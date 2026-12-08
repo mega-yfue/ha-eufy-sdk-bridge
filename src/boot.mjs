@@ -167,6 +167,11 @@ export function createBoot(ctx, spawnProcess = spawn) {
       if (cfg.go2rtcEnable && ctx.syncGo2rtcRegistry) {
         timers.go2rtcRegistry ??= setInterval(() => void ctx.syncGo2rtcRegistry().catch(registryError), 30_000);
       }
+      try {
+        ctx.startLockActivity?.(summaries);
+      } catch {
+        console.warn("[bridge] could not start C220 activity subscription");
+      }
       timers.watchdog ??= setInterval(() => void ctx.watchdogTick(), 2 * 60_000);
       if (cfg.streamIdleMs) timers.streamIdle ??= setInterval(() => ctx.streamIdleTick(), 30_000);
       if (cfg.rtspIdleOffMs) timers.rtspIdle ??= setInterval(() => void ctx.rtspIdleSweep(), 60_000);
