@@ -29,6 +29,10 @@ Camera summaries advertise SDK-supported optical views and their stream, snapsho
 identifiers. A secondary optic uses `?view=<view>` on the HTTP endpoints; the primary URLs stay unchanged.
 See [optical views](./docs/ws-protocol.md#optical-views) for selection, older-SDK behavior and per-view stills.
 
+Camera discovery is reconciled with the bundled go2rtc every 30 seconds. A camera learned after login
+becomes available without restarting the bridge. An incomplete discovery keeps saved video and audio
+sources, while a confirmed SDK `deviceRemoved` event retires that camera and its optical views.
+
 `restreamAudio`, on the camera and on each view, is true only when that view's RTSP restream carries
 live audio and will answer RTSP DESCRIBE immediately: `STREAM_INSTANT_START` is on, the video primer
 applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in), and a saved audio format
