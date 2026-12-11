@@ -185,13 +185,21 @@ test("devices.list and device.state advertise the SDK's views with stable primar
   assert.deepEqual(list.devices[0], single.device);
   assert.equal(single.device.stream, `/stream/${SN}`);
   assert.deepEqual(single.device.views, [
-    { view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}`, lastScreen: `/last-screen/${SN}` },
+    {
+      view: 0,
+      id: SN,
+      stream: `/stream/${SN}`,
+      snapshot: `/snapshot/${SN}`,
+      lastScreen: `/last-screen/${SN}`,
+      restreamAudio: false,
+    },
     {
       view: 1,
       id: `${SN}_view_1`,
       stream: `/stream/${SN}?view=1`,
       snapshot: `/snapshot/${SN}?view=1`,
       lastScreen: `/last-screen/${SN}?view=1`,
+      restreamAudio: false,
     },
   ]);
   assert.equal(h.calls.opens.length, 0);
@@ -261,7 +269,14 @@ test("legacy SDKs and single-view cameras retain one primary source", async (t) 
     const h = await setup(t, opts);
     const result = await h.ws("device.state");
     assert.deepEqual(result.device.views, [
-      { view: 0, id: SN, stream: `/stream/${SN}`, snapshot: `/snapshot/${SN}`, lastScreen: `/last-screen/${SN}` },
+      {
+        view: 0,
+        id: SN,
+        stream: `/stream/${SN}`,
+        snapshot: `/snapshot/${SN}`,
+        lastScreen: `/last-screen/${SN}`,
+        restreamAudio: false,
+      },
     ]);
   }
 });

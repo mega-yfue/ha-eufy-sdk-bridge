@@ -29,6 +29,15 @@ Camera summaries advertise SDK-supported optical views and their stream, snapsho
 identifiers. A secondary optic uses `?view=<view>` on the HTTP endpoints; the primary URLs stay unchanged.
 See [optical views](./docs/ws-protocol.md#optical-views) for selection, older-SDK behavior and per-view stills.
 
+`restreamAudio`, on the camera and on each view, is true only when that view's RTSP restream carries
+live audio and will answer RTSP DESCRIBE immediately: `STREAM_INSTANT_START` is on, the video primer
+applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in), and a saved audio format
+lets `/audio` answer at once. The bridge learns that format from `/audio` and from the first audio frame
+of a primary `/stream` opened through the SDK `live()` consumer, which is how a battery camera is watched.
+It is false otherwise, including before any live audio has been heard and on every secondary view. There
+is no environment variable for the field. See
+[`restreamAudio`](./docs/ws-protocol.md#restreamaudio).
+
 ## Run it
 
 Pull the published image and run it (bundles the SDK + go2rtc):
