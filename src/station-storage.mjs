@@ -15,12 +15,13 @@ const SPECS = [
 
 /**
  * A drive's figures as properties. Free is what the eufy app shows as free, the recording area less what is
- * recorded, and used is the rest of the drive. Only the size when the drive reports no size, a recording
- * area larger than the drive, or more recorded than the area holds, rather than a figure that can't be true.
+ * recorded, and used is the rest of the drive. None for a drive of no size, and only the size for a recording
+ * area larger than the drive or more recorded than the area holds, rather than a figure that can't be true.
  */
 export function driveProperties({ sizeMiB, videoSizeMiB, videoUsedMiB }) {
+  if (!(sizeMiB > 0)) return {};
   const free = videoSizeMiB - videoUsedMiB;
-  if (!(sizeMiB > 0) || videoSizeMiB > sizeMiB || free < 0) return { driveSize: sizeMiB };
+  if (videoSizeMiB > sizeMiB || free < 0) return { driveSize: sizeMiB };
   return {
     driveSize: sizeMiB,
     driveUsed: sizeMiB - free,

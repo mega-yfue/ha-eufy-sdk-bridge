@@ -54,8 +54,11 @@ test("driveProperties: size, free as the app counts it, used, and percent used, 
   });
 });
 
-test("driveProperties: only the size from a zero size, an area larger than the drive, or more recorded than the area", () => {
-  assert.deepEqual(driveProperties({ sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 }), { driveSize: 0 });
+test("driveProperties: none from a zero size, as a HomeBase 3 with no drive fitted answers", () => {
+  assert.deepEqual(driveProperties({ sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 }), {});
+});
+
+test("driveProperties: only the size from an area larger than the drive, or more recorded than the area", () => {
   assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 }), { driveSize: 100 });
   assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 50, videoUsedMiB: 60 }), { driveSize: 100 });
 });
@@ -123,18 +126,20 @@ test("specs: a property the SDK already reports keeps the SDK's spec and value",
 });
 
 test("a station with no drive keeps the four declared, reported false, with no values", async () => {
-  const { ctx } = setup({ read: async () => ({}) });
-  await ctx.pollStationStorage();
-  assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {});
-  assert.deepEqual(
-    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
-    [
-      ["driveSize", false],
-      ["driveUsed", false],
-      ["driveFree", false],
-      ["driveUsedPercent", false],
-    ],
-  );
+  for (const report of [{}, { drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }]) {
+    const { ctx } = setup({ read: async () => report });
+    await ctx.pollStationStorage();
+    assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {});
+    assert.deepEqual(
+      ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
+      [
+        ["driveSize", false],
+        ["driveUsed", false],
+        ["driveFree", false],
+        ["driveUsedPercent", false],
+      ],
+    );
+  }
 });
 
 test("a size-only read reports the size and leaves the other three unreported", async () => {
