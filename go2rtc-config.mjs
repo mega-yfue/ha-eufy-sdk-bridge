@@ -3,7 +3,8 @@
 // go2rtc (bundled in the image) is the ONLY media-protocol code in this project: it pulls the bridge's
 // one HTTP Annex-B feed per camera and turns it into RTSP / WebRTC / MSE / HLS. Each camera becomes a
 // go2rtc stream sourced from `ffmpeg:<the bridge's /stream URL>#video=copy` — copy, not transcode, so
-// go2rtc only remuxes.
+// go2rtc only remuxes. The exception is a camera listed in TRANSCODE_H264, converted to H.264 for
+// consumers that cannot play the H.265 it sends.
 //
 // The file contains real serials, so it is gitignored and generated at startup.
 import { writeFile, mkdir } from "node:fs/promises";
@@ -21,6 +22,17 @@ const isCamera = (d) => Boolean(d.stream);
  * so a summary cannot advertise audio the YAML left out.
  */
 export const restreamCarriesLiveAudio = (cfg) => cfg?.liveAudio !== false;
+
+// How a camera's video reaches go2rtc's consumers: copied, or converted to H.264 for the cameras listed in
+// TRANSCODE_H264 (config.mjs says why). The height is -2, not go2rtc's -1, because x264 needs even
+// dimensions and -1 can come out odd. The rate cap keeps a converted keyframe near the size the eufy
+// cameras send themselves (uncapped, a dusk picture reached WebRTC with holes and froze the view).
+const RATE_CAP = "#raw=-maxrate 1500k -bufsize 1000k";
+function videoParams(cfg, sn) {
+  if (!cfg.transcodeH264?.includes(sn)) return "#video=copy";
+  const size = cfg.transcodeWidth ? `#width=${cfg.transcodeWidth}#height=-2` : "";
+  return `#video=h264${size}${RATE_CAP}`;
+}
 
 // Models whose raw feed codec is known, so ffmpeg is told the format instead of probing for it.
 const H264_MODELS = ["T8400", "T8410"];
@@ -47,7 +59,7 @@ export async function writeGo2rtcConfig(cfg, devices) {
     // instead of trusting the camera's. The eufy feed starts at dts 0 and then jumps, which a consumer
     // reads as a broken stream: Home Assistant aborts with "Timestamp discontinuity detected: last dts =
     // 0, dts = 4219155056" seconds after the picture starts flowing. Re-stamping costs nothing here —
-    // the feed is remuxed, not transcoded, and a live view has no timeline to preserve.
+    // the feed is remuxed (or, for a listed camera, transcoded), and a live view has no timeline to preserve.
     // These indoor models supply raw H.264; probing can mistake it for MPEG audio/TS.
     // This battery model supplies raw H.265 (HEVC); declaring it skips ffmpeg's format probe, which on a
     // cold battery camera cost ~3 s before the first frame (measured on a T8170: 9.6-10.2 s -> 6.3-7.3 s).
@@ -57,10 +69,15 @@ export async function writeGo2rtcConfig(cfg, devices) {
       : HEVC_MODELS.includes(d.model)
         ? "#input=eufy_hevc"
         : "";
-    for (const view of d.views ?? [{ id: d.sn, stream: d.stream }]) {
+    // TRANSCODE_H264 names the physical camera, so every optical view it advertises is converted alike.
+    const video = videoParams(cfg, d.sn);
+    for (const view of (d.views ?? [{ id: d.sn, stream: d.stream }]).flatMap((view) => [
+      view,
+      ...(view.outputs ?? []),
+    ])) {
       const base = `http://${cfg.selfHost}:${cfg.port}`;
       lines.push(`  ${view.id}:`);
-      lines.push(`    - ffmpeg:${base}${view.stream}#video=copy#async${input}`);
+      lines.push(`    - ffmpeg:${base}${view.stream}${video}#async${input}`);
       // Live audio is a second source. Without it the restream is video-only, and
       // `restreamAudio` on the device summary stays false (see restream-audio.mjs).
       if (restreamCarriesLiveAudio(cfg)) {

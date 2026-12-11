@@ -1,6 +1,6 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
-import { cameraViews, cameraView } from "./camera-views.mjs";
+import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
 import { restreamAudioForView } from "./restream-audio.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
@@ -55,7 +55,7 @@ export function createDeviceView(ctx) {
     const views = isCamera
       ? await Promise.all(
           cameraViews(dev.camera?.()).map(async (view) => ({
-            ...cameraView(m.sn, view),
+            ...cameraViewOutputs(m.sn, view, dev.camera?.()),
             lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
             restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view),
           })),
