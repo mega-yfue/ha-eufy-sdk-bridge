@@ -10,6 +10,11 @@ const positiveInt = (v) => {
   const n = Number(v);
   return v != null && v !== "" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
+/** A comma- or space-separated env value as a list of its non-empty entries. */
+const list = (v) =>
+  String(v ?? "")
+    .split(/[\s,]+/)
+    .filter(Boolean);
 
 /** The SDK event names broadcast to every connected WS client. */
 export const FORWARDED_EVENTS = [
@@ -148,9 +153,35 @@ export function loadConfig(env = process.env) {
     // the consumer keeps watching the kept picture meanwhile. Default 90s; 1 = attempts only.
     streamOpenBudgetMs: positiveInt(env.STREAM_OPEN_BUDGET_MS) ?? 90_000,
     streamOpenRetryPauseMs: positiveInt(env.STREAM_OPEN_RETRY_PAUSE_MS) ?? 1000, // between budget retries
+    // Cameras whose live feed go2rtc converts to H.264 instead of passing through, by serial. For an
+    // H.265 camera (a SoloCam S340; a camera with "High compression encoding" on) watched where H.265
+    // does not play: over WebRTC, desktop Chrome receives the stream and decodes no frame, and a Raspberry
+    // Pi's Chromium has no H.265 decoder at all. The feed itself is fine (it decodes cleanly in ffmpeg), so
+    // converting it is the whole fix. It costs a software encode for as long as someone watches. Empty:
+    // every camera is copied, as before.
+    transcodeH264: list(env.TRANSCODE_H264),
+    // The width a converted feed is scaled to, its height following. Encoding is the cost, and it grows with
+    // the picture: a 2880x1616 S340 converted at 1280 wide took about half a desktop core in real time.
+    // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
+    // whole pixels; anything else (0) keeps the camera's own size.
+    transcodeWidth: positiveInt(env.TRANSCODE_WIDTH || 1280),
     // How long after the push /clip waits before downloading a HomeBase 2 recording, so the station has
     // finished writing it. Set it at least to the camera's clip length. Default 30s.
     clipSettleMs: env.CLIP_SETTLE_MS != null ? Number(env.CLIP_SETTLE_MS) : 30_000,
+    // Save every recording a HomeBase 3 lists to this folder, as `<camera serial>/<YYYYMMDDTHHMMSSZ>.mp4`
+    // (UTC start time); see recording-archive.mjs. Unset: nothing is saved. The station lists only the
+    // current day's recordings, so recordings made while the bridge is down are saved only if it is back
+    // before the station's midnight.
+    recordingsDir: env.RECORDINGS_DIR || undefined,
+    // How often the station's list is read for new recordings. Default 2 min.
+    recordingsPollMs: positiveInt(env.RECORDINGS_POLL_MS) ?? 120_000,
+    // How long after a recording ends it is downloaded, so the station has finished writing it. Default 10 s.
+    recordingsSettleMs:
+      env.RECORDINGS_SETTLE_MS?.trim() === "0" ? 0 : (positiveInt(env.RECORDINGS_SETTLE_MS) ?? 10_000),
+    // Move saved recordings older than RECORDINGS_OLD_DAYS (default 30) from RECORDINGS_DIR to this folder,
+    // keeping each one's path inside it. Unset: recordings stay in RECORDINGS_DIR.
+    recordingsOldDir: env.RECORDINGS_OLD_DIR || undefined,
+    recordingsOldDays: positiveInt(env.RECORDINGS_OLD_DAYS) ?? 30,
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four

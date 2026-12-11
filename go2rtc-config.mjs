@@ -19,6 +19,18 @@ const isCamera = (d) => Boolean(d.stream);
 const H264_MODELS = ["T8400", "T8410"];
 const HEVC_MODELS = ["T8170"]; // SoloCam S340 (verified HEVC Annex-B)
 
+// A converted camera's keyframe is rate-capped near the size the eufy cameras send themselves —
+// uncapped, x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
+const RATE_CAP = "#raw=-maxrate 1500k -bufsize 1000k";
+// How a camera's video reaches go2rtc: copied, or converted to H.264 for the cameras listed in
+// TRANSCODE_H264 (for H.265 cameras that won't play in a Pi's Chromium / Chrome WebRTC). Height is -2
+// (x264 needs even dimensions; -1 can come out odd).
+function videoParams(cfg, sn) {
+  if (!cfg.transcodeH264?.includes(sn)) return "#video=copy";
+  const size = cfg.transcodeWidth ? `#width=${cfg.transcodeWidth}#height=-2` : "";
+  return `#video=h264${size}${RATE_CAP}`;
+}
+
 /** The same video/audio sources for startup YAML and cameras discovered after boot. */
 export function cameraStreams(cfg, devices) {
   const streams = new Map();
@@ -38,11 +50,16 @@ export function cameraStreams(cfg, devices) {
       : HEVC_MODELS.includes(d.model)
         ? "#input=eufy_hevc"
         : "";
-    for (const view of d.views ?? [{ id: d.sn, stream: d.stream }]) {
+    // TRANSCODE_H264 names the physical camera, so every optical view it advertises is converted alike.
+    const video = videoParams(cfg, d.sn);
+    for (const view of (d.views ?? [{ id: d.sn, stream: d.stream }]).flatMap((view) => [
+      view,
+      ...(view.outputs ?? []),
+    ])) {
       const base = `http://${cfg.selfHost}:${cfg.port}`;
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
       streams.set(view.id, [
-        `ffmpeg:${base}${view.stream}#video=copy#async${input}`,
+        `ffmpeg:${base}${view.stream}${video}#async${input}`,
         `${base}${audioPath}`,
         `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
       ]);

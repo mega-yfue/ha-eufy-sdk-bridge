@@ -22,7 +22,7 @@ import {
 import { onBatteryPower } from "./power.mjs";
 import { storedThumbnailSeenAt } from "./stored-thumbnail.mjs";
 import { redactSecrets } from "./redact.mjs";
-import { cameraViews, cameraView, requestedView } from "./camera-views.mjs";
+import { cameraViews, cameraView, requestedView, requestedOutputResolution } from "./camera-views.mjs";
 
 function json(res, code, body) {
   const s = redactSecrets(JSON.stringify(body));
@@ -75,8 +75,22 @@ export function createHttpHandler(ctx) {
   const { cfg, eufy, SCHEMA_VERSION, eventImageDir } = ctx;
   // Per-camera P2P client for /stream. Production uses the module cache in streams.mjs; ctx may
   // supply its own so the route can be driven without a login (tests).
-  const openStreamClient = ctx.streamClientFor ?? streamClientFor;
-  const dropClient = ctx.dropStreamClient ?? dropStreamClient;
+  // A standalone camera is its own station (`stationSn === sn`), so no sibling camera shares its P2P
+  // session. Opening a second client alongside the control client (`eufy`) creates a competing P2P
+  // session that single-session standalone devices drop; reuse `eufy` for own-station devices and
+  // never pass a control-client lease to `dropClient`.
+  const dedicatedStreamClient = ctx.streamClientFor ?? streamClientFor;
+  const dropDedicatedClient = ctx.dropStreamClient ?? dropStreamClient;
+  const controlLeases = new WeakSet();
+  const isOwnStation = (sn) => Boolean(eufy && sn && eufy.deviceState?.(sn)?.stationSn === sn);
+  const openStreamClient = (sn, c) => {
+    if (!isOwnStation(sn)) return dedicatedStreamClient(sn, c);
+    const lease = Promise.resolve(eufy);
+    controlLeases.add(lease);
+    return lease;
+  };
+  const dropClient = (sn, lease) =>
+    (lease && controlLeases.has(lease)) || isOwnStation(sn) ? false : dropDedicatedClient(sn, lease);
   const { flags } = ctx.state;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = ctx.state;
   // Every /stream request owns its own entry. Requests for one camera overlap briefly when ffmpeg
@@ -207,14 +221,16 @@ export function createHttpHandler(ctx) {
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
 
     let view = 0;
+    let outputResolution;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {
       try {
         view = requestedView(url.searchParams);
+        outputResolution = requestedOutputResolution(url.searchParams);
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
     }
-    const source = cameraView(sn, view);
+    const source = cameraView(sn, view, outputResolution);
 
     // A current still: a fresh live burst, falling back to the retained push thumbnail, and finally to
     // the copy /event-image persisted on disk. That last step matters on accounts whose pushes carry no
@@ -234,6 +250,14 @@ export function createHttpHandler(ctx) {
       // watched (live-still.mjs). Either may be the more recent one, so serve whichever is newer.
       const candidates = [
         { file: path.join(eventImageDir, `last-live-${source.id}.jpg`), label: "last live picture" },
+        ...(outputResolution
+          ? [
+              {
+                file: path.join(eventImageDir, `last-live-${cameraView(sn, view).id}.jpg`),
+                label: "same optic's default-output picture",
+              },
+            ]
+          : []),
         ...(view === 0
           ? [{ file: path.join(eventImageDir, `last-event-${sn}.jpg`), label: "last event thumbnail" }]
           : []),
@@ -278,6 +302,8 @@ export function createHttpHandler(ctx) {
         const cam = device.camera?.();
         if (!cam) return json(res, 404, { error: "no camera on this device" });
         if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+        if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+          return json(res, 404, { error: "unsupported output resolution" });
         // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
         // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.
         const desc = device.describe?.();
@@ -310,7 +336,9 @@ export function createHttpHandler(ctx) {
         let jpeg;
         if (wantLive) {
           try {
-            ({ jpeg } = await cam.snapshotLive(view === 0 ? undefined : { view }));
+            ({ jpeg } = await cam.snapshotLive(
+              view === 0 && !outputResolution ? undefined : { view, ...(outputResolution ? { outputResolution } : {}) },
+            ));
             if (!jpeg) {
               if (snapshotMode === "live") why = "live burst produced no usable image";
               else if (snapshotMode === "auto") why = "mode=auto live burst produced no usable image";
@@ -439,6 +467,27 @@ export function createHttpHandler(ctx) {
       return res.end(clip.mp4);
     }
 
+    // A HomeBase 3 camera's stored recordings: today's list, and any one by name as an mp4 (recordings.mjs).
+    if (kind === "recordings" && sn) {
+      const out = (await ctx.listRecordings?.(sn)) ?? { status: 404, error: "recordings unavailable" };
+      return json(
+        res,
+        out.recordings ? 200 : out.status,
+        out.recordings ? { recordings: out.recordings } : { error: out.error },
+      );
+    }
+    if (kind === "recording" && sn) {
+      const name = url.pathname.split("/")[3]?.replace(/\.mp4$/, "") ?? "";
+      const cipherId = Number(url.searchParams.get("cipher")) || 0;
+      const out = (await ctx.recordingMp4?.(sn, name, { cipherId })) ?? {
+        status: 404,
+        error: "recordings unavailable",
+      };
+      if (!out.mp4) return json(res, out.status, { error: out.error, reason: out.reason });
+      res.writeHead(200, { "content-type": "video/mp4", "content-length": out.mp4.length });
+      return res.end(out.mp4);
+    }
+
     if ((kind === "stream" || kind === "audio") && sn) {
       noteStreamRequest(sn, req); // trace who is pulling this stream (incl. go2rtc's real consumers)
       if (cfg.streamIdleMs) lastPullAttempt.set(sn, Date.now()); // consumer is asking (watched vs. gone)
@@ -467,7 +516,7 @@ export function createHttpHandler(ctx) {
       // where live keyframes are kept — an H.265 camera recovers from the H.264 stand-in through that file.
       // Only the primary view: whether a secondary one exists is known once the camera answers, and that
       // answer must stay a 404 rather than a primed response.
-      const instant = kind === "stream" && cfg.streamInstantStart && view === 0;
+      const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
       let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
       if (!primer && instant && cfg.streamPlaceholder && eventImageDir)
         primer = { au: PLACEHOLDER_KEYFRAME, codec: PLACEHOLDER_CODEC, placeholder: true };
@@ -538,11 +587,17 @@ export function createHttpHandler(ctx) {
                 );
           if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
           if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
+          if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+            return fail(404, { error: "unsupported output resolution" });
           if (gone) return stopPrimer?.(); // don't wake the camera for a viewer that already left
           // The battery budget only takes effect when this call opens the session, which it does: the stream
           // client is dedicated to /stream (stills go through the control client), so nothing opens it first.
           const budget = cfg.streamBatteryBudgetMs;
-          const opts = { ...(budget ? { batteryBudgetMs: budget } : {}), ...(view === 0 ? {} : { view }) };
+          const opts = {
+            ...(budget ? { batteryBudgetMs: budget } : {}),
+            ...(view === 0 ? {} : { view }),
+            ...(outputResolution ? { outputResolution } : {}),
+          };
           feed = await openFeed(Object.keys(opts).length ? opts : undefined); // Annex-B
           // An open feed is not a live one yet: on a reused session whose camera went back to sleep, the start
           // command can go unanswered for 20 s and then fail. Keep the primer going until the first live bytes,
