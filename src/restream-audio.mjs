@@ -32,7 +32,7 @@ import { loadPrimer } from "./stream-primer.mjs";
  * @param {number} view
  */
 export async function restreamAudioForView(cfg, dir, sn, view) {
-  if (!restreamCarriesLiveAudio(cfg) || !cfg?.streamInstantStart || view !== 0) return false;
+  if (!restreamCarriesLiveAudio(cfg, sn) || !cfg?.streamInstantStart || view !== 0) return false;
   const id = cameraView(sn, view).id;
   const videoReady = Boolean(await loadPrimer(dir, id)) || Boolean(cfg.streamPlaceholder && dir);
   if (!videoReady) return false;
