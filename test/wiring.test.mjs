@@ -275,6 +275,32 @@ test("http: /healthz reports ok + auth + empty streaming", async () => {
   httpServer.close();
 });
 
+test("http: / serves a self-contained status page instead of a 404 (ingress Open Web UI)", async () => {
+  const { ctx, httpServer } = buildCtx();
+  const handler = createHttpHandler(ctx);
+  for (const url of ["/", ""]) {
+    const req = { url, headers: { host: "localhost" }, on() {} };
+    let code, type, body;
+    const res = {
+      writeHead(c, h) {
+        code = c;
+        type = h["content-type"];
+      },
+      end(s) {
+        body = s;
+      },
+    };
+    await handler(req, res);
+    assert.equal(code, 200, `GET '${url}' is 200, not the catch-all 404`);
+    assert.match(type, /text\/html/);
+    assert.match(body, /eufy-sdk bridge/);
+    assert.match(body, /Settings . Devices/); // points the user at the integration
+    assert.ok(!body.includes("error"), "the status page is not the 404 body");
+    assert.ok(!body.includes("<script"), "no inline scripts (ingress CSP)");
+  }
+  httpServer.close();
+});
+
 test("ws: device.action reaches the ptz surface, bare verbs and dotted preset paths", async () => {
   const { ctx, state, httpServer } = buildCtx();
   state.flags.ready = true;
