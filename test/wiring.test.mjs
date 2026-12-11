@@ -46,7 +46,32 @@ function fakeEufy() {
   const smartDropSurface = {
     openLid: async () => void smartDropCalls.push(["openLid"]),
   };
+  // Mirrors the SDK's RoboVac surfaces: `vacuumClean` (job verbs) and `locate` (the find-robot beep,
+  // `locate(on = true)`), recorded so the routing test can assert on them.
+  const vacuumCalls = [];
+  const vacuumCleanSurface = {
+    startCleaning: async () => void vacuumCalls.push(["startCleaning"]),
+    pauseCleaning: async () => void vacuumCalls.push(["pauseCleaning"]),
+    resumeCleaning: async () => void vacuumCalls.push(["resumeCleaning"]),
+    returnToDock: async () => void vacuumCalls.push(["returnToDock"]),
+  };
+  const locateSurface = {
+    locate: async (...args) => void vacuumCalls.push(["locate", ...args]),
+  };
   const devices = {
+    VAC1: {
+      describe: () => ({
+        sn: "VAC1",
+        name: "Robot",
+        model: "T2280",
+        modelName: "Omni C20",
+        codec: "vacuum",
+        capabilities: ["vacuum_clean", "suction", "locate", "info"],
+      }),
+      getProperties: () => ({ activity: { value: "docked" } }),
+      vacuumClean: () => vacuumCleanSurface,
+      locate: () => locateSurface,
+    },
     DROP1: {
       describe: () => ({
         sn: "DROP1",
@@ -110,6 +135,7 @@ function fakeEufy() {
     ptzCalls, // what the fake ptz surface was asked to do, for the device.action test
     sirenCalls, // what the fake siren surface was asked to do, for the device.action test
     smartDropCalls, // what the fake smartDrop surface was asked to do, for the device.action test
+    vacuumCalls, // what the fake vacuumClean/locate surfaces were asked to do, for the device.action test
     pollIntervalMs: 600000,
     async getDevices() {
       return [{ sn: "CAM1" }, { sn: "PTCAM1" }, { sn: "SIRENCAM1" }, { sn: "SENSOR1" }];
@@ -249,6 +275,37 @@ test("device.action: routes openLid to a SmartDrop's smartDrop surface, and only
   assert.equal(absent[0].ok, false);
   assert.match(absent[0].error, /no action 'openLid'/);
   assert.deepEqual(ctx.eufy.smartDropCalls, [["openLid"]]); // unchanged
+
+  httpServer.close();
+});
+
+test("device.action: routes a RoboVac's job verbs and locate beep, and only on a vacuum", async () => {
+  const { ctx, state, httpServer } = buildCtx();
+  state.flags.ready = true;
+
+  let id = 0;
+  for (const action of ["startCleaning", "pauseCleaning", "resumeCleaning", "returnToDock"]) {
+    const res = await wsCall(ctx, { id: ++id, cmd: "device.action", sn: "VAC1", action });
+    assert.equal(res[0].ok, true, action);
+  }
+  // `locate` defaults to sounding the beep; `[false]` cancels one in progress.
+  assert.equal((await wsCall(ctx, { id: ++id, cmd: "device.action", sn: "VAC1", action: "locate" }))[0].ok, true);
+  const cancel = await wsCall(ctx, { id: ++id, cmd: "device.action", sn: "VAC1", action: "locate", args: [false] });
+  assert.equal(cancel[0].ok, true);
+  assert.deepEqual(ctx.eufy.vacuumCalls, [
+    ["startCleaning"],
+    ["pauseCleaning"],
+    ["resumeCleaning"],
+    ["returnToDock"],
+    ["locate"],
+    ["locate", false],
+  ]);
+
+  // A camera has no vacuum surface, so the verb fails loudly and nothing is dispatched.
+  const absent = await wsCall(ctx, { id: ++id, cmd: "device.action", sn: "CAM1", action: "startCleaning" });
+  assert.equal(absent[0].ok, false);
+  assert.match(absent[0].error, /no action 'startCleaning'/);
+  assert.equal(ctx.eufy.vacuumCalls.length, 6);
 
   httpServer.close();
 });
