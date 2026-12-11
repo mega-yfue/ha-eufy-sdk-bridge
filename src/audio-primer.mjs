@@ -9,8 +9,10 @@
 // So /audio starts with silence in the camera's own format and keeps it up, in real time, until the live audio
 // takes over. go2rtc fixes the codec from the first bytes it reads, so the silence must match what the camera
 // will send: the format is taken from the camera's last live ADTS header (kept the way live-still.mjs keeps
-// the last keyframe), never assumed. A camera with no kept format starts the old way. The caller ends the
-// response when the live audio turns out to differ, so go2rtc reconnects with the real format.
+// the last keyframe), never assumed. That header is saved from `/audio` and from the first audio frame of a
+// primary `/stream` opened through `live()` (see rememberAudioFormat). A camera with no kept format starts
+// the old way. The caller ends the response when the live audio turns out to differ, so go2rtc reconnects
+// with the real format.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -134,6 +136,19 @@ export async function saveAudioFormat(dir, sn, fmt) {
 export async function forgetAudioFormat(dir, sn) {
   if (!dir) return;
   await fs.promises.rm(lastAudioFormatFile(dir, sn), { force: true }).catch(() => {});
+}
+
+/**
+ * Remember the format of one live ADTS frame when it differs from the format already saved for `sn`.
+ * `bytes` is the frame `/audio` serves (one ADTS frame), or anything else — then a saved format is forgotten,
+ * the way a non-ADTS live frame drops the primer. A matching format is left on disk untouched. Returns the
+ * live format, or null when `bytes` is not ADTS.
+ */
+export async function rememberAudioFormat(dir, sn, bytes) {
+  const live = adtsFormat(bytes);
+  const saved = await loadAudioFormat(dir, sn);
+  if (!sameAdtsFormat(saved, live)) await (live ? saveAudioFormat(dir, sn, live) : forgetAudioFormat(dir, sn));
+  return live;
 }
 
 /**

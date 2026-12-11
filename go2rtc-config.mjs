@@ -19,6 +19,13 @@ const isCamera = (d) => Boolean(d.stream);
 const H264_MODELS = ["T8400", "T8410"];
 const HEVC_MODELS = ["T8170"]; // SoloCam S340 (verified HEVC Annex-B)
 
+/**
+ * Whether a generated go2rtc source includes this view's live audio (the `/audio` URL and the Opus
+ * loopback). `cfg.liveAudio === false` is the off switch (tests), honoured here so a device summary
+ * cannot advertise audio the YAML left out.
+ */
+export const restreamCarriesLiveAudio = (cfg) => cfg?.liveAudio !== false;
+
 // A converted camera's keyframe is rate-capped near the size the eufy cameras send themselves —
 // uncapped, x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
 const RATE_CAP = "#raw=-maxrate 1500k -bufsize 1000k";
@@ -57,12 +64,20 @@ export function cameraStreams(cfg, devices) {
       ...(view.outputs ?? []),
     ])) {
       const base = `http://${cfg.selfHost}:${cfg.port}`;
+      // Live audio is a second/third source; without it the restream is video-only and the device
+      // summary's `restreamAudio` stays false (see restream-audio.mjs). `#raw=eufy_audio_timestamps`
+      // is the whitespace-free named template go2rtc's dynamic-source API needs.
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
-      streams.set(view.id, [
-        `ffmpeg:${base}${view.stream}${video}#async${input}`,
-        `${base}${audioPath}`,
-        `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
-      ]);
+      streams.set(
+        view.id,
+        restreamCarriesLiveAudio(cfg)
+          ? [
+              `ffmpeg:${base}${view.stream}${video}#async${input}`,
+              `${base}${audioPath}`,
+              `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
+            ]
+          : [`ffmpeg:${base}${view.stream}${video}#async${input}`],
+      );
     }
   }
   return streams;

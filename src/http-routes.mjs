@@ -12,10 +12,9 @@ import { PLACEHOLDER_CODEC, PLACEHOLDER_KEYFRAME } from "./stream-placeholder.mj
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "./live-audio.mjs";
 import {
   loadAudioFormat,
-  saveAudioFormat,
+  rememberAudioFormat,
   forgetAudioFormat,
   startAudioPrimer,
-  adtsFormat,
   sameAdtsFormat,
   describeAdtsFormat,
 } from "./audio-primer.mjs";
@@ -578,13 +577,25 @@ export function createHttpHandler(ctx) {
           const desc = dev.describe?.();
           const battery = desc ? onBatteryPower(desc.model, desc.capabilities) : true;
           const cam = dev.camera?.();
+          // View 0 through live() — the path a battery camera takes, because of the budget notice — hears
+          // the consumer's first audio frame and keeps its ADTS format. aac-lc `data` is already one ADTS
+          // frame; any other codec is not, and is forgotten the way /audio forgets it. openReadable is
+          // video-only, so this callback is never attached there. It must not pause the consumer: the video
+          // Readable is the only backpressure, and the listener detaches after this one frame.
+          const onFirstAudio =
+            kind === "stream" && view === 0
+              ? (frame) => {
+                  const bytes = frame?.codec === "aac-lc" ? frame.data : null;
+                  void rememberAudioFormat(eventImageDir, source.id, bytes);
+                }
+              : undefined;
           const openFeed =
             kind === "audio"
               ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
-              : liveFeedOpener(
-                  cam,
-                  battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : undefined,
-                );
+              : liveFeedOpener(cam, {
+                  ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : {}),
+                  ...(onFirstAudio ? { onFirstAudio } : {}),
+                });
           if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
           if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
           if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
@@ -626,11 +637,7 @@ export function createHttpHandler(ctx) {
           // Keep the live audio's format for the next cold start. Silence in another format cannot be followed
           // in this response (go2rtc fixed its codec on it): end it, and go2rtc reconnects with the right one.
           if (kind === "audio") {
-            const liveFormat = adtsFormat(first);
-            if (!sameAdtsFormat(audioFormat, liveFormat))
-              await (liveFormat
-                ? saveAudioFormat(eventImageDir, source.id, liveFormat)
-                : forgetAudioFormat(eventImageDir, source.id));
+            const liveFormat = await rememberAudioFormat(eventImageDir, source.id, first);
             if (audioFormat && !sameAdtsFormat(audioFormat, liveFormat)) {
               ctx.eventLog?.(
                 `/audio ${sn} → live audio is ${liveFormat ? describeAdtsFormat(liveFormat) : "not ADTS"}, not the silence's ${describeAdtsFormat(audioFormat)} — reconnecting with it`,
