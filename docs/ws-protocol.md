@@ -244,7 +244,7 @@ device's capabilities expose (e.g. `statusLed`, `nightVision`, guard-mode `mode`
 Invoke a capability **action** — a typed method that is not a scalar property, so `device.set` cannot
 reach it. `{ sn, action, args? }`, where `args` is the positional argument list. Only methods a
 capability surface exposes are reachable; today those surfaces are `smart_light`, `camera`, `lock`,
-`siren` and `ptz`. _(Requires auth.)_
+`siren`, `ptz`, `smart_drop`, and on a RoboVac `vacuum_clean` and `locate`. _(Requires auth.)_
 
 A **dotted** `action` walks a sub-API namespace: every segment before the last one hands back a
 namespace without acting (so it takes no arguments), and only the final segment receives `args`.
@@ -276,6 +276,21 @@ params, a camera attached to one that reports the EAS slot, or a standalone sire
 its own `test`). A device that has them lists `"siren"` among its `devices.list` capabilities — the
 duration is validated by the SDK, which rejects anything that is not a positive whole number of
 seconds.
+
+A RoboVac whose `capabilities` include `vacuum_clean` takes the job verbs `startCleaning`,
+`pauseCleaning`, `resumeCleaning` and `returnToDock`, all no-arg. With `locate` it also
+takes `locate`, the find-robot beep: no args sounds it, `[false]` cancels one in progress. That is the
+only way to write `locating`, which `device.set` refuses. Like PTZ, `ok: true` means the command was
+sent; the robot's new `activity` arrives with its next state report.
+
+```jsonc
+// start a clean →
+{ "id": 12, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "startCleaning" }
+// send it home →
+{ "id": 13, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "returnToDock" }
+// make it beep →
+{ "id": 14, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "locate" }
+```
 
 ### `device.reboot`
 
