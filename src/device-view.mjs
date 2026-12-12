@@ -89,7 +89,7 @@ export function createDeviceView(ctx) {
 
   /**
    * Live property values as a flat `{ name: value }` map (reading schedules a background refresh), plus a
-   * HomeBase 3's drive figures (station-storage.mjs). A name the SDK reports keeps the SDK's value.
+   * HomeBase 3's storage figures (station-storage.mjs). A name the SDK reports keeps the SDK's value.
    */
   function propertyState(dev) {
     const out = { ...ctx.stationStorageState?.(dev.sn) };
@@ -249,7 +249,7 @@ export function createDeviceView(ctx) {
         });
       }
     }
-    // A HomeBase 3's drive figures, read by the bridge (station-storage.mjs). Same rule: a name already
+    // A HomeBase 3's storage figures, read by the bridge (station-storage.mjs). Same rule: a name already
     // declared keeps its spec.
     const declared = new Set([...reportedNames, ...writeOnly.map((w) => w.name)]);
     const storage = (ctx.stationStorageSpecs?.(dev.sn, dev.describe?.().model) ?? []).filter(

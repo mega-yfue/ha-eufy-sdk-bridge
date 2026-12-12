@@ -1,39 +1,57 @@
-// A HomeBase 3's drive as station properties (bridge#238). Every STATION_STORAGE_POLL_MS the bridge reads
-// each HomeBase 3's storage report (the SDK's `readStationStorage`) and adds the drive's size, used, free
-// and percent used to that station's `state` and `device.properties`, broadcasting `propertyChanged` for
-// each figure that moved. The figures are MiB, as the station reports them; the eufy app shows the same
-// numbers in GiB and calls them GB. An SDK without `readStationStorage` reads nothing and adds nothing.
+// A HomeBase 3's storage as station properties (bridge#238). Every STATION_STORAGE_POLL_MS the bridge reads
+// each HomeBase 3's storage report (the SDK's `readStationStorage`) and adds the size, used, free and percent
+// used of its internal storage and of its drive to that station's `state` and `device.properties`,
+// broadcasting `propertyChanged` for each figure that moved. The figures are as the station reports them, MB
+// for the internal storage and MiB for the drive; the eufy app divides the one by 1000 and the other by 1024
+// and calls both GB. An SDK without `readStationStorage` reads nothing and adds nothing.
 
 const STORAGE_MODELS = new Set(["T8030"]);
 
-const SPECS = [
-  { name: "driveSize", unit: "MiB", kind: "megabytes", description: "The drive's size" },
-  { name: "driveUsed", unit: "MiB", kind: "megabytes", description: "How much of the drive is used" },
-  { name: "driveFree", unit: "MiB", kind: "megabytes", description: "How much of the drive is free for recordings" },
-  { name: "driveUsedPercent", unit: "%", kind: "percent", description: "How much of the drive is used, in percent" },
-].map((s) => ({ ...s, type: "number", writable: false }));
+const specsOf = (prefix, unit, what) =>
+  [
+    { name: `${prefix}Size`, unit, kind: "megabytes", description: `The ${what}'s size` },
+    { name: `${prefix}Used`, unit, kind: "megabytes", description: `How much of the ${what} is used` },
+    { name: `${prefix}Free`, unit, kind: "megabytes", description: `How much of the ${what} is free for recordings` },
+    {
+      name: `${prefix}UsedPercent`,
+      unit: "%",
+      kind: "percent",
+      description: `How much of the ${what} is used, in percent`,
+    },
+  ].map((s) => ({ ...s, type: "number", writable: false }));
+
+const SPECS = [...specsOf("internalStorage", "MB", "internal storage"), ...specsOf("drive", "MiB", "drive")];
 
 /**
- * A drive's figures as properties. Free is what the eufy app shows as free, the recording area less what is
- * recorded, and used is the rest of the drive. None for a drive of no size, and only the size for a recording
- * area larger than the drive or more recorded than the area holds, rather than a figure that can't be true.
+ * One storage's figures as properties named from `prefix`. Free is what the eufy app shows as free, the
+ * recording area less what is recorded, and used is the rest. None for no size, and only the size for a
+ * recording area larger than the storage or more recorded than the area holds, rather than a figure that
+ * can't be true.
  */
-export function driveProperties({ sizeMiB, videoSizeMiB, videoUsedMiB }) {
-  if (!(sizeMiB > 0)) return {};
-  const free = videoSizeMiB - videoUsedMiB;
-  if (videoSizeMiB > sizeMiB || free < 0) return { driveSize: sizeMiB };
+function figures(prefix, size, videoSize, videoUsed) {
+  if (!(size > 0)) return {};
+  const free = videoSize - videoUsed;
+  if (videoSize > size || free < 0) return { [`${prefix}Size`]: size };
   return {
-    driveSize: sizeMiB,
-    driveUsed: sizeMiB - free,
-    driveFree: free,
-    driveUsedPercent: Math.round(((sizeMiB - free) / sizeMiB) * 1000) / 10,
+    [`${prefix}Size`]: size,
+    [`${prefix}Used`]: size - free,
+    [`${prefix}Free`]: free,
+    [`${prefix}UsedPercent`]: Math.round(((size - free) / size) * 1000) / 10,
+  };
+}
+
+/** A storage report's figures as properties, none for a storage the report doesn't carry. */
+export function storageProperties({ internal, drive }) {
+  return {
+    ...(internal && figures("internalStorage", internal.sizeMB, internal.videoSizeMB, internal.videoUsedMB)),
+    ...(drive && figures("drive", drive.sizeMiB, drive.videoSizeMiB, drive.videoUsedMiB)),
   };
 }
 
 export function createStationStorage(ctx) {
   const { cfg, eufy } = ctx;
   const log = (...a) => console.log("[bridge:station-storage]", ...a);
-  const read = new Map(); // station sn -> the properties of its last good read ({} when it has no drive)
+  const read = new Map(); // station sn -> the properties of its last good read
   const failing = new Set(); // stations whose last read failed, so a failure streak is logged once
   let polling;
 
@@ -44,8 +62,7 @@ export function createStationStorage(ctx) {
     for (const { sn } of stations) {
       let values;
       try {
-        const { drive } = await eufy.readStationStorage(sn);
-        values = drive ? driveProperties(drive) : {};
+        values = storageProperties(await eufy.readStationStorage(sn));
       } catch (e) {
         if (!failing.has(sn)) log(`reading ${sn} failed: ${e?.message ?? e}`);
         failing.add(sn);
@@ -71,13 +88,13 @@ export function createStationStorage(ctx) {
     return polling;
   }
 
-  /** The station's drive figures as `{ name: value }`, empty until a read has found a drive. */
+  /** The station's storage figures as `{ name: value }`, empty until the first read. */
   function stationStorageState(sn) {
     return read.get(sn) ?? {};
   }
 
   /**
-   * The drive properties of a HomeBase 3, the same four whatever it reports, so a host's entities don't come
+   * The storage properties of a HomeBase 3, the same eight whatever it reports, so a host's entities don't come
    * and go with startup timing. `reported` is left out until the first read, then says whether that read
    * carried the figure; a host keeps a `false` one out of view. None for another model.
    */

@@ -1,4 +1,4 @@
-// A HomeBase 3's drive figures become station properties (bridge#238): read with the SDK's
+// A HomeBase 3's storage figures become station properties (bridge#238): read with the SDK's
 // readStationStorage, merged into the station's state and property manifest, and broadcast when they move.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -6,10 +6,18 @@ import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
 import { createDeviceView } from "../src/device-view.mjs";
-import { createStationStorage, driveProperties } from "../src/station-storage.mjs";
+import { createStationStorage, storageProperties } from "../src/station-storage.mjs";
 
 const env = { EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" };
 const DRIVE = { drive: { sizeMiB: 953869, videoSizeMiB: 899752, videoUsedMiB: 800489 } };
+const INTERNAL = { internal: { sizeMB: 16000, videoSizeMB: 10535, videoUsedMB: 9422 } };
+const DRIVE_NAMES = ["driveSize", "driveUsed", "driveFree", "driveUsedPercent"];
+const INTERNAL_NAMES = [
+  "internalStorageSize",
+  "internalStorageUsed",
+  "internalStorageFree",
+  "internalStorageUsedPercent",
+];
 
 function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}) {
   const calls = [];
@@ -45,22 +53,29 @@ const station = (sn, model, properties = []) => ({
   describe: () => ({ sn, model, details: [] }),
 });
 
-test("driveProperties: size, free as the app counts it, used, and percent used, in MiB", () => {
-  assert.deepEqual(driveProperties(DRIVE.drive), {
-    driveSize: 953869,
-    driveFree: 99263,
-    driveUsed: 854606,
-    driveUsedPercent: 89.6,
-  });
+test("storageProperties: each storage's size, free as the app counts it, used, and percent used", () => {
+  const drive = { driveSize: 953869, driveFree: 99263, driveUsed: 854606, driveUsedPercent: 89.6 };
+  const internal = {
+    internalStorageSize: 16000,
+    internalStorageFree: 1113,
+    internalStorageUsed: 14887,
+    internalStorageUsedPercent: 93,
+  };
+  assert.deepEqual(storageProperties(DRIVE), drive);
+  assert.deepEqual(storageProperties(INTERNAL), internal);
+  assert.deepEqual(storageProperties({ ...INTERNAL, ...DRIVE }), { ...internal, ...drive });
 });
 
-test("driveProperties: none from a zero size, as a HomeBase 3 with no drive fitted answers", () => {
-  assert.deepEqual(driveProperties({ sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 }), {});
+test("storageProperties: none from a zero size, as a HomeBase 3 with no drive fitted answers", () => {
+  assert.deepEqual(storageProperties({ drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }), {});
 });
 
-test("driveProperties: only the size from an area larger than the drive, or more recorded than the area", () => {
-  assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 }), { driveSize: 100 });
-  assert.deepEqual(driveProperties({ sizeMiB: 100, videoSizeMiB: 50, videoUsedMiB: 60 }), { driveSize: 100 });
+test("storageProperties: only the size from an area larger than the storage, or more recorded than the area", () => {
+  for (const [videoSizeMiB, videoUsedMiB] of [
+    [150, 60],
+    [50, 60],
+  ])
+    assert.deepEqual(storageProperties({ drive: { sizeMiB: 100, videoSizeMiB, videoUsedMiB } }), { driveSize: 100 });
 });
 
 test("poll: reads only HomeBase 3 stations, and the station's state carries the drive figures", async () => {
@@ -96,12 +111,22 @@ test("poll: reads the stations one after another", async () => {
   assert.equal(most, 1);
 });
 
-test("specs: a HomeBase 3 declares the drive properties before the first read, reported once read", async () => {
-  const { ctx } = setup();
+test("poll: one asked for while another is going joins it", async () => {
+  const { ctx, calls } = setup();
+  await Promise.all([ctx.pollStationStorage(), ctx.pollStationStorage()]);
+  assert.deepEqual(calls, ["HB3A"]);
+});
+
+test("specs: a HomeBase 3 declares its storage properties before the first read, reported once read", async () => {
+  const { ctx } = setup({ read: async () => ({ ...INTERNAL, ...DRIVE }) });
   const before = ctx.propertySpecs(station("HB3A", "T8030"));
   assert.deepEqual(
     before.map((p) => [p.name, p.type, p.unit, p.kind, p.writable, p.reported]),
     [
+      ["internalStorageSize", "number", "MB", "megabytes", false, undefined],
+      ["internalStorageUsed", "number", "MB", "megabytes", false, undefined],
+      ["internalStorageFree", "number", "MB", "megabytes", false, undefined],
+      ["internalStorageUsedPercent", "number", "%", "percent", false, undefined],
       ["driveSize", "number", "MiB", "megabytes", false, undefined],
       ["driveUsed", "number", "MiB", "megabytes", false, undefined],
       ["driveFree", "number", "MiB", "megabytes", false, undefined],
@@ -111,7 +136,7 @@ test("specs: a HomeBase 3 declares the drive properties before the first read, r
   await ctx.pollStationStorage();
   assert.deepEqual(
     ctx.propertySpecs(station("HB3A", "T8030")).map((p) => p.reported),
-    [true, true, true, true],
+    Array(8).fill(true),
   );
   assert.deepEqual(ctx.propertySpecs(station("HB2A", "T8010")), []);
 });
@@ -125,29 +150,36 @@ test("specs: a property the SDK already reports keeps the SDK's spec and value",
   assert.equal(ctx.propertySpecs(dev)[0].unit, undefined);
 });
 
-test("a station with no drive keeps the four declared, reported false, with no values", async () => {
-  for (const report of [{}, { drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }]) {
-    const { ctx } = setup({ read: async () => report });
+test("a station with no drive carries its internal storage, with the drive's four reported false", async () => {
+  for (const none of [{}, { drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }]) {
+    const { ctx } = setup({ read: async () => ({ ...INTERNAL, ...none }) });
     await ctx.pollStationStorage();
-    assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {});
+    assert.deepEqual(Object.keys(ctx.propertyState(station("HB3A", "T8030"))), INTERNAL_NAMES);
     assert.deepEqual(
       ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
-      [
-        ["driveSize", false],
-        ["driveUsed", false],
-        ["driveFree", false],
-        ["driveUsedPercent", false],
-      ],
+      [...INTERNAL_NAMES.map((n) => [n, true]), ...DRIVE_NAMES.map((n) => [n, false])],
     );
   }
+});
+
+test("an SDK that reads the drive alone leaves the internal storage's four unreported", async () => {
+  const { ctx } = setup();
+  await ctx.pollStationStorage();
+  assert.deepEqual(
+    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
+    [...INTERNAL_NAMES.map((n) => [n, false]), ...DRIVE_NAMES.map((n) => [n, true])],
+  );
 });
 
 test("a size-only read reports the size and leaves the other three unreported", async () => {
   const { ctx } = setup({ read: async () => ({ drive: { sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 } }) });
   await ctx.pollStationStorage();
   assert.deepEqual(
-    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => p.reported),
-    [true, false, false, false],
+    ctx
+      .propertySpecs(station("HB3A", "T8030"))
+      .filter((p) => p.reported)
+      .map((p) => p.name),
+    ["driveSize"],
   );
 });
 
