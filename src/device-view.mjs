@@ -55,7 +55,7 @@ export function createDeviceView(ctx) {
       modelName: m.modelName, // product display name (e.g. "Indoor Cam Pan & Tilt")
       codec: m.codec,
       capabilities: m.capabilities,
-      state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
+      state: await withCloudBatteryExtras(dev, m.capabilities, propertyState(dev)), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
       ...liveness(m.sn, station.stationSn, activityWindowMs(m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
@@ -92,6 +92,33 @@ export function createDeviceView(ctx) {
     const out = {};
     for (const [name, pv] of Object.entries(dev.getProperties())) out[name] = pv.value;
     return out;
+  }
+
+  /**
+   * Merge in lastChargingDays for a battery device: a cloud-only field (`charging_days` on the raw
+   * record — confirmed against the old eufy-security-client's `getLastChargingDays()`, see
+   * mega-yfue/ha-eufy-sdk#143) with no `BATTERY_MEMBERS` entry yet, since no `param_type` backs it.
+   * Pulled via the SDK's raw-record escape hatch (`eufy.getDeviceRaw`) instead of a capability member.
+   * Kept out of `propertyState` itself so that function stays synchronous for its other callers (tests
+   * and any `device.state`-only caller that doesn't want describeDevice's extra async round trip).
+   * Best-effort: a device with no battery, or a transient cloud read failure, must not change the rest
+   * of this device's state. Takes the caller's already-computed `capabilities` rather than calling
+   * `dev.describe()` again — some SDK builds treat `describe()` as a metadata fetch that must happen at
+   * most once per snapshot.
+   *
+   * NOT YET CONFIRMED on this SDK build: whether `charging_days` is still sent by Eufy's current cloud
+   * API at all (the old library's lastChargingDays reader predates it). If `getDeviceRaw` comes back
+   * without that key, `lastChargingDays` is simply omitted — no error, no placeholder value.
+   */
+  async function withCloudBatteryExtras(dev, capabilities, state) {
+    if (!capabilities.includes("battery")) return state;
+    try {
+      const raw = await eufy.getDeviceRaw(dev.sn);
+      if (typeof raw.charging_days === "number") state.lastChargingDays = raw.charging_days;
+    } catch (e) {
+      ctx.dbg?.(`[device-view] getDeviceRaw(${dev.sn}) failed — lastChargingDays omitted: ${e?.message ?? e}`);
+    }
+    return state;
   }
 
   /**
@@ -221,8 +248,30 @@ export function createDeviceView(ctx) {
     // with the same unique id. The setter is found by naming convention (`alarmVolume` → `setAlarmVolume`):
     // a member whose setter is named otherwise is skipped, not guessed, so a mismatch silently omits it.
     const reportedNames = new Set(reported.map((p) => p.name));
+    const manifest = dev.describe?.(); // called once; also backs the writeOnly pass below
+
+    // lastChargingDays is a cloud-only field (no BATTERY_MEMBERS entry / param_type backs it — see
+    // withCloudBatteryExtras), so it never appears in `dev.properties` above. Declared here, statically,
+    // whenever the device has a battery, so the generic sensor platform still builds an entity for it;
+    // its live value arrives later through `state.lastChargingDays` (describeDevice), same as any other
+    // property. No `reported` flag: unlike an SDK-known property, this SDK build can't say upfront
+    // whether the cloud has ever actually sent one for this device — and as of this writing it's
+    // unconfirmed whether the cloud still sends `charging_days` at all (see mega-yfue/ha-eufy-sdk#143).
+    const cloudExtras = manifest?.capabilities?.includes("battery")
+      ? [
+          {
+            name: "lastChargingDays",
+            type: "number",
+            unit: "d",
+            kind: "days",
+            writable: false,
+            description: "Days since the device was last fully charged (cloud-reported).",
+          },
+        ].filter((p) => !reportedNames.has(p.name))
+      : [];
+
     const writeOnly = [];
-    for (const cap of dev.describe?.().details ?? []) {
+    for (const cap of manifest?.details ?? []) {
       const surface = typeof dev[cap.accessor] === "function" ? dev[cap.accessor]() : undefined;
       if (!surface) continue;
       for (const name of unobservable(surface)) {
@@ -246,7 +295,7 @@ export function createDeviceView(ctx) {
         });
       }
     }
-    return [...reported, ...writeOnly];
+    return [...reported, ...cloudExtras, ...writeOnly];
   }
 
   async function deviceList() {
