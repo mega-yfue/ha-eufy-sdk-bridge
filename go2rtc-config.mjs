@@ -80,7 +80,7 @@ export async function writeGo2rtcConfig(cfg, devices) {
       lines.push(`    - ${base}${audioPath}`);
       lines.push(`    - ffmpeg:${view.id}#audio=opus#raw=-af asetpts=N/SR/TB`);
       if (d.capabilities?.includes("doorbell") || ["T8200", "T8201", "T8222", "T8222-Z"].includes(d.model)) {
-        lines.push(`    - exec:ffmpeg -fflags nobuffer -f s16be -ar 48000 -ac 1 -i - -c:a aac -ar 16000 -ac 1 -b:a 32k -f adts -method POST ${base}/talkback/${view.id}#backchannel=1`);
+        lines.push(`    - exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac 1 -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${view.id}#backchannel=1`);
       }
     }
   }

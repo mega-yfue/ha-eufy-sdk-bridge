@@ -232,14 +232,19 @@ export function createHttpHandler(ctx) {
         talk = await cam.talkback();
         ctx.eventLog?.(`/talkback ${sn} opened`);
         let closed = false;
+        let bytes = 0;
         const cleanup = () => {
           if (closed) return;
           closed = true;
+          ctx.eventLog?.(`/talkback ${sn} closed (${bytes}B)`);
           void talk.stop().catch(() => {});
           dropClient(sn, lease);
         };
         req.on("data", (chunk) => {
-          if (!closed) talk.write(chunk);
+          if (!closed) {
+            bytes += chunk.length;
+            talk.write(chunk);
+          }
         });
         req.on("end", () => {
           if (!closed) talk.end();
