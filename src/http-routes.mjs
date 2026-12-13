@@ -242,6 +242,7 @@ export function createHttpHandler(ctx) {
         };
         req.on("data", (chunk) => {
           if (!closed) {
+            if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
             bytes += chunk.length;
             talk.write(chunk);
           }
