@@ -232,6 +232,7 @@ export function createHttpHandler(ctx) {
         talk = await cam.talkback();
         ctx.eventLog?.(`/talkback ${sn} opened`);
         let closed = false;
+        let ended = false;
         let bytes = 0;
         const cleanup = () => {
           if (closed) return;
@@ -240,6 +241,13 @@ export function createHttpHandler(ctx) {
           void talk.stop().catch(() => {});
           dropClient(sn, lease);
         };
+        talk.once("finished", () => {
+          if (!res.headersSent) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          }
+          cleanup();
+        });
         req.on("data", (chunk) => {
           if (!closed) {
             if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
@@ -248,14 +256,12 @@ export function createHttpHandler(ctx) {
           }
         });
         req.on("end", () => {
+          ended = true;
           if (!closed) talk.end();
-          if (!res.headersSent) {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ ok: true }));
-          }
-          cleanup();
         });
-        req.on("close", cleanup);
+        req.on("close", () => {
+          if (!ended) cleanup();
+        });
         req.on("error", cleanup);
         talk.on("error", (e) => {
           ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
