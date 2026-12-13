@@ -49,6 +49,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
       node -e "console.log('SDK now:', JSON.parse(require('fs').readFileSync('node_modules/@mega-yfue/eufy-sdk/package.json')).version)"; \
     fi
 
+RUN node -e "const fs=require('fs'),p='node_modules/@mega-yfue/eufy-sdk/dist/index.js';let s=fs.readFileSync(p,'utf8');const old='ctx.paramIds.has(AUDIO_CMD.AUDIO_SPEAKER)';if(!s.includes(old))throw new Error('marker missing');s=s.replace(old,'(ctx.paramIds.has(AUDIO_CMD.AUDIO_SPEAKER)||[\"T8200\",\"T8201\"].includes(ctx.model))');fs.writeFileSync(p,s);"
 COPY server.mjs streams.mjs go2rtc-config.mjs ./
 COPY src ./src
 COPY bin ./bin

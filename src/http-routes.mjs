@@ -220,6 +220,51 @@ export function createHttpHandler(ctx) {
     }
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
 
+    if (kind === "talkback" && sn && req.method === "POST") {
+      let lease;
+      let talk;
+      try {
+        lease = openStreamClient(sn, cfg);
+        const sc = await lease;
+        const dev = await sc.getDevice(sn);
+        const cam = dev?.camera?.();
+        if (!cam?.talkback) return json(res, 404, { error: "talkback not supported on this device" });
+        talk = await cam.talkback();
+        ctx.eventLog?.(`/talkback ${sn} opened`);
+        let closed = false;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+        };
+        req.on("data", (chunk) => {
+          if (!closed) talk.write(chunk);
+        });
+        req.on("end", () => {
+          if (!closed) talk.end();
+          if (!res.headersSent) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          }
+          cleanup();
+        });
+        req.on("close", cleanup);
+        req.on("error", cleanup);
+        talk.on("error", (e) => {
+          ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
+          cleanup();
+          if (!res.headersSent) json(res, 502, { error: String(e?.message ?? e) });
+        });
+      } catch (e) {
+        if (talk) void talk.stop().catch(() => {});
+        if (lease) dropClient(sn, lease);
+        ctx.eventLog?.(`/talkback ${sn} open failed: ${e?.message ?? e}`);
+        if (!res.headersSent) json(res, isUnreachable(e) ? 504 : 500, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
     let view = 0;
     let outputResolution;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {
