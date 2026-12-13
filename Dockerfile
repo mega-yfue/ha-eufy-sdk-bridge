@@ -25,7 +25,7 @@ WORKDIR /app
 # go2rtc — pin the version so an image rebuild cannot change media behaviour. Select the binary by
 # TARGETARCH (Docker BuildKit sets it) so the image builds on arm64 (Raspberry Pi / HA OS) too, not
 # just amd64 — the bug the first bridge had.
-ARG GO2RTC_VERSION=1.10.0
+ARG GO2RTC_VERSION=1.9.9
 ARG TARGETARCH
 RUN case "${TARGETARCH:-amd64}" in \
       amd64) g2="go2rtc_linux_amd64" ;; \
@@ -50,7 +50,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     fi
 
 RUN node -e "const fs=require('fs'),p='node_modules/@mega-yfue/eufy-sdk/dist/index.js';let s=fs.readFileSync(p,'utf8');const old='ctx.paramIds.has(AUDIO_CMD.AUDIO_SPEAKER)';if(!s.includes(old))throw new Error('marker missing');s=s.replace(old,'(ctx.paramIds.has(AUDIO_CMD.AUDIO_SPEAKER)||[\"T8200\",\"T8201\"].includes(ctx.model))');fs.writeFileSync(p,s);"
-RUN node -e "const fs=require('fs'),p='node_modules/@mega-yfue/eufy-sdk/dist/index.js';let s=fs.readFileSync(p,'utf8');const old='if (this.level2Key)\n      return this.sendRawLevel2(json2, channel, CMD_CONTROL_PAYLOAD);\n    this.sendStringPayloadCommand(CMD_CONTROL_PAYLOAD, json2, channel);';if(!s.includes(old))throw new Error('talkback marker missing');const rep='if (this.level2Key)\n      return this.sendRawLevel2(json2, channel, CMD_CONTROL_PAYLOAD);\n    if (this.sendsInTheClear()) {\n      const data = Buffer.concat([buildCommandHeader(this.seqNumber, CMD_CONTROL_PAYLOAD), this.databasePayload(json2, channel)]);\n      this.seqNumber = (this.seqNumber + 1) & 0xffff;\n      this.send(this.connectAddress, RequestMessageType.DATA, data);\n      return true;\n    }\n    this.sendStringPayloadCommand(CMD_CONTROL_PAYLOAD, json2, channel);';s=s.replace(old,rep);fs.writeFileSync(p,s);"
+RUN node -e "const fs=require('fs'),p='node_modules/@mega-yfue/eufy-sdk/dist/index.js';let s=fs.readFileSync(p,'utf8');const old='if (this.level2Key)\n      return this.sendRawLevel2(json2, channel, CMD_CONTROL_PAYLOAD);\n    this.sendStringPayloadCommand(CMD_CONTROL_PAYLOAD, json2, channel);';if(!s.includes(old))throw new Error('talkback marker missing');const rep='if (this.level2Key)\n      return this.sendRawLevel2(json2, channel, CMD_CONTROL_PAYLOAD);\n    if (this.sendsInTheClear()) {\n      const body = Buffer.allocUnsafe(4);\n      body.writeUInt32LE(channel >>> 0, 0);\n      const data = Buffer.concat([buildCommandHeader(this.seqNumber, start ? CMD_START_TALKBACK : CMD_STOP_TALKBACK), buildRawCommandPayload(body, channel, 0, this.nextClearCommandBytes(), 0)]);\n      this.seqNumber = (this.seqNumber + 1) & 0xffff;\n      this.send(this.connectAddress, RequestMessageType.DATA, data);\n      return true;\n    }\n    this.sendStringPayloadCommand(CMD_CONTROL_PAYLOAD, json2, channel);';s=s.replace(old,rep);fs.writeFileSync(p,s);"
 COPY server.mjs streams.mjs go2rtc-config.mjs ./
 COPY src ./src
 COPY bin ./bin
