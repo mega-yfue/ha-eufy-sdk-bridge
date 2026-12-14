@@ -194,6 +194,11 @@ export function createWsServer(ctx, httpServer) {
             dev.siren?.(),
             ptz,
             dev.smartDrop?.(),
+            // RoboVac: startCleaning / pauseCleaning / resumeCleaning / returnToDock, and
+            // the find-robot beep `locate(on?)` — a write `device.set` can't reach (`locating` is
+            // written elsewhere, on this action).
+            dev.vacuumClean?.(),
+            dev.locate?.(),
           ].filter(Boolean);
           // A dotted action walks a sub-API namespace: `preset.goto` is `ptz().preset().goto(id)`.
           // Every segment before the leaf ANSWERS — it hands back the namespace without acting — so it

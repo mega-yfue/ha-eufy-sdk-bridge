@@ -16,11 +16,14 @@ import { Readable } from "node:stream";
  * Prefers the SDK's `openReadable`; falls back to `live()`. `onBudget(notice)` is called for each
  * battery-budget notice (`notice.extend(ms?)` keeps the stream going), which only `live()` can report, so
  * passing it prefers `live()` instead.
+ *
+ * `onFirstAudio(frame)` runs for the first `audio` frame when this opener uses `live()`, then the listener
+ * detaches. The `openReadable` path never calls it. The callback must not pause or resume the consumer.
  */
-export function liveFeedOpener(cam, { onBudget } = {}) {
+export function liveFeedOpener(cam, { onBudget, onFirstAudio } = {}) {
   if (cam?.live && (onBudget || !cam.openReadable))
     return async (opts) => {
-      const feed = readableFromLive(await cam.live(opts));
+      const feed = readableFromLive(await cam.live(opts), { onFirstAudio });
       if (onBudget) feed.on("budget", onBudget);
       return feed;
     };
@@ -32,13 +35,24 @@ export function liveFeedOpener(cam, { onBudget } = {}) {
  * A raw Annex-B Readable over a `live()` consumer. Backpressure pauses the consumer, so a slow reader
  * drops to the next keyframe inside the SDK instead of buffering here. Destroying the Readable stops the
  * consumer, which detaches it from the shared source.
+ *
+ * `onFirstAudio` hears one `audio` frame and is removed before it runs, so it cannot see a second frame and
+ * must not pause the consumer. Audio is not pushed into this Readable.
  */
-export function readableFromLive(consumer) {
+export function readableFromLive(consumer, { onFirstAudio } = {}) {
+  const onAudio = onFirstAudio
+    ? (frame) => {
+        consumer.off("audio", onAudio);
+        onFirstAudio(frame);
+      }
+    : undefined;
+  if (onAudio) consumer.on("audio", onAudio);
   const readable = new Readable({
     read() {
       consumer.resume?.();
     },
     destroy(err, cb) {
+      if (onAudio) consumer.off("audio", onAudio);
       consumer.stop();
       cb(err);
     },

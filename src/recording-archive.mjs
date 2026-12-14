@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { muxMp4 } from "./clip.mjs";
+import { onDrive } from "./recordings.mjs";
 
 const MAX_ATTEMPTS = 3; // a recording whose download fails this many times is given up on
 const KEEP_MS = 14 * 86_400_000; // past the station's ~2-week retention: an unsaved recording leaves the queue
@@ -36,8 +37,11 @@ const offsetOf = (rec) => {
 
 /** A queued recording as JSON, and back; undefined for an entry that does not name one. */
 const stored = ({ start, end, ...rest }) => ({ ...rest, start: start.toISOString(), end: end?.toISOString() });
-const restored = ({ start, end, ...rest }) => {
+const restored = ({ start, end, storagePath, ...rest }) => {
   const rec = { ...rest, start: new Date(start), end: end ? new Date(end) : undefined };
+  // A queue file names no other path than a drive's, and only the recording's own.
+  if (onDrive(storagePath) && storagePath.endsWith(`/${rec.name?.slice(0, 6)}/${rec.name}/${rec.name}.zxvideo`))
+    rec.storagePath = storagePath;
   const valid =
     typeof rec.deviceSn === "string" &&
     /^[\w-]+$/.test(rec.deviceSn) &&
@@ -136,7 +140,12 @@ export function createRecordingArchive(ctx) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const found = await ctx.cameraOf(rec.deviceSn);
     if (!found.cam) throw new Error(found.error);
-    const clip = await found.cam.downloadRecording({ recording: rec.name, cipherId: rec.cipherId });
+    // The row named where it is: a drive path, or none on internal storage.
+    const clip = await found.cam.downloadRecording({
+      recording: rec.name,
+      cipherId: rec.cipherId,
+      ...(rec.storagePath ? { storagePath: rec.storagePath } : {}),
+    });
     try {
       await (ctx.muxClip ?? muxMp4)(clip, part);
       await fs.promises.rename(part, file);
@@ -157,7 +166,12 @@ export function createRecordingArchive(ctx) {
               const key = `${rec.deviceSn}/${rec.name}`;
               if (!rec.start) continue;
               if (!newest || rec.name > newest.name) newest = rec;
-              if (queued.has(key) || abandoned.has(key) || (await saved(target(rec)))) continue;
+              const entry = queued.get(key);
+              if (entry) {
+                entry.rec = rec; // the row as the station names it now, a drive path included
+                continue;
+              }
+              if (abandoned.has(key) || (await saved(target(rec)))) continue;
               queued.set(key, { rec, attempts: 0 });
             }
           if (newest) offsets.set(stationSn, offsetOf(newest)); // today's offset, past any DST change

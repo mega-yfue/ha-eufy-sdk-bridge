@@ -24,6 +24,7 @@ export function createState() {
       watchdog: null,
       streamIdle: null,
       rtspIdle: null,
+      go2rtcRegistry: null,
       recordings: null,
       recordingsMidnight: null,
       stationStorage: null,

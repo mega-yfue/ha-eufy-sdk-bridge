@@ -19,6 +19,7 @@ import {
   loadAudioFormat,
   saveAudioFormat,
   forgetAudioFormat,
+  rememberAudioFormat,
   lastAudioFormatFile,
   describeAdtsFormat,
 } from "../src/audio-primer.mjs";
@@ -111,6 +112,26 @@ test("the kept format is saved, loaded and forgotten", async () => {
     await forgetAudioFormat(dir, "CAM1");
     assert.equal(await loadAudioFormat(dir, "CAM1"), null);
     assert.equal(await loadAudioFormat(undefined, "CAM1"), null, "no data directory");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rememberAudioFormat writes a new format, skips a matching one, and forgets a non-ADTS frame", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-primer-"));
+  try {
+    assert.deepEqual(await rememberAudioFormat(dir, "CAM1", T8200_FRAME), T8200_FORMAT);
+    assert.deepEqual(await loadAudioFormat(dir, "CAM1"), T8200_FORMAT);
+    const file = lastAudioFormatFile(dir, "CAM1");
+    const ancient = new Date("2000-01-01T00:00:00Z");
+    fs.utimesSync(file, ancient, ancient);
+    assert.deepEqual(await rememberAudioFormat(dir, "CAM1", T8200_FRAME), T8200_FORMAT);
+    assert.ok(fs.statSync(file).mtimeMs < Date.now() - 60_000, "a matching format is not rewritten");
+    const mono = silentAdtsFrame({ ...T8200_FORMAT, channels: 1 });
+    assert.equal((await rememberAudioFormat(dir, "CAM1", mono)).channels, 1);
+    assert.equal((await loadAudioFormat(dir, "CAM1")).channels, 1);
+    assert.equal(await rememberAudioFormat(dir, "CAM1", Buffer.from("nope")), null);
+    assert.equal(await loadAudioFormat(dir, "CAM1"), null, "bytes that are not ADTS forget the saved format");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

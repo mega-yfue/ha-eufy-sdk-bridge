@@ -21,6 +21,11 @@ test("TRANSCODE_H264: empty by default, a comma- or space-separated list of seri
   ]);
 });
 
+test("NO_AUDIO: empty by default, a comma- or space-separated list of serials otherwise", () => {
+  assert.deepEqual(loadConfig(base).cfg.noAudio, []);
+  assert.deepEqual(loadConfig({ ...base, NO_AUDIO: "T8410A, T8410B" }).cfg.noAudio, ["T8410A", "T8410B"]);
+});
+
 test("TRANSCODE_WIDTH: 1280 by default, a custom width honoured, anything else keeps the camera's size", () => {
   assert.equal(loadConfig(base).cfg.transcodeWidth, 1280);
   assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "" }).cfg.transcodeWidth, 1280); // exported empty

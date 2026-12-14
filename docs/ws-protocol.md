@@ -125,6 +125,10 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `stream` is present only on devices with live video (cameras/doorbells).
 - `lastScreen` is present on the same devices, on a bridge that serves `GET /last-screen/<sn>` and `screen.take`.
   A host gates its "last screen" controls on it.
+- `restreamAudio` (cameras and doorbells, and each advertised view) is `true` only when that optic's
+  go2rtc RTSP restream carries the camera's live audio and will answer RTSP `DESCRIBE` immediately.
+  It is `false` otherwise. Devices with no live video omit it. A host that reads a battery camera's
+  raw `/stream` feed, to avoid a late `DESCRIBE`, can use the restream instead when this is `true`.
 - `streaming` (cameras/doorbells only) is `true` while a live P2P feed is actually open right now — the
   same signal the `streamState` event carries, so a frontend can seed a "Streaming" sensor from the list.
 - `power` (cameras/doorbells only) is `"battery"` or `"wired"`, decided the way the SDK decides it for its own
@@ -249,7 +253,7 @@ device's capabilities expose (e.g. `statusLed`, `nightVision`, guard-mode `mode`
 Invoke a capability **action** — a typed method that is not a scalar property, so `device.set` cannot
 reach it. `{ sn, action, args? }`, where `args` is the positional argument list. Only methods a
 capability surface exposes are reachable; today those surfaces are `smart_light`, `camera`, `lock`,
-`siren` and `ptz`. _(Requires auth.)_
+`siren`, `ptz`, `smart_drop`, and on a RoboVac `vacuum_clean` and `locate`. _(Requires auth.)_
 
 A **dotted** `action` walks a sub-API namespace: every segment before the last one hands back a
 namespace without acting (so it takes no arguments), and only the final segment receives `args`.
@@ -281,6 +285,21 @@ params, a camera attached to one that reports the EAS slot, or a standalone sire
 its own `test`). A device that has them lists `"siren"` among its `devices.list` capabilities — the
 duration is validated by the SDK, which rejects anything that is not a positive whole number of
 seconds.
+
+A RoboVac whose `capabilities` include `vacuum_clean` takes the job verbs `startCleaning`,
+`pauseCleaning`, `resumeCleaning` and `returnToDock`, all no-arg. With `locate` it also
+takes `locate`, the find-robot beep: no args sounds it, `[false]` cancels one in progress. That is the
+only way to write `locating`, which `device.set` refuses. Like PTZ, `ok: true` means the command was
+sent; the robot's new `activity` arrives with its next state report.
+
+```jsonc
+// start a clean →
+{ "id": 12, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "startCleaning" }
+// send it home →
+{ "id": 13, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "returnToDock" }
+// make it beep →
+{ "id": 14, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "locate" }
+```
 
 ### `device.reboot`
 
@@ -512,6 +531,9 @@ The bridge does not infer views from camera models, lens names or station topolo
 }
 ```
 
+Each view also carries `restreamAudio` (boolean). The device-level field is view 0's value. See
+[`restreamAudio`](#restreamaudio).
+
 `id` names the generated go2rtc source, also used as the RTSP path. View 0 keeps the camera serial and
 the existing endpoints. Additional sources use `<sn>_view_<view>`; the HTTP stream and snapshot paths
 select that view with `?view=<view>`. HTTP accepts one canonical non-negative safe integer selector,
@@ -557,14 +579,36 @@ must treat a connection that ends early as that failure. Set `STREAM_INSTANT_STA
 codes back. A failure backoff (`503`), an idle suspension (`503`) and a secondary `?view=` are never primed,
 so they keep their status codes.
 
-**`/audio` is primed the same way** once the bridge has heard the camera's live audio: it answers `200` at
-once with silence in that audio's format (AAC-LC rate and channel count, from the camera's last live ADTS
-header, kept in the data directory as `last-audio-<sn>.json`), one frame per 1024 samples in real time, until
-the live audio takes over. go2rtc dials a camera's sources in turn, so without this an `/audio` waiting for a
-waking camera's first frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never heard
-here waits for its first frame as before (or answers `404`). If the live audio's format differs from the
-silence, or the camera turns out to send no AAC-LC, the bridge ends the connection: go2rtc reconnects, and the
-next request is primed with the new format, or waits and answers `404`.
+**`/audio` is primed the same way** once the bridge has heard the camera's live audio, on `/audio` or as the
+first audio frame of a primary `/stream` opened through `live()`: it answers `200` at once with silence in
+that audio's format (AAC-LC rate and channel count, from the camera's last live ADTS header, kept in the data
+directory as `last-audio-<sn>.json`), one frame per 1024 samples in real time, until the live audio takes
+over. go2rtc dials a camera's sources in turn, so without this an `/audio` waiting for a waking camera's first
+frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never heard here waits for its
+first frame as before (or answers `404`). If the live audio's format differs from the silence, or the camera
+turns out to send no AAC-LC, the bridge ends the connection: go2rtc reconnects, and the next request is primed
+with the new format, or waits and answers `404`.
+
+### `restreamAudio`
+
+`restreamAudio` is `true` on a camera, and on a view, only when that view's go2rtc RTSP restream both
+carries the camera's live audio and will answer RTSP `DESCRIBE` immediately. All of the following:
+
+- The generated go2rtc source includes the live `/audio` feed next to `/stream`. This bridge always
+  writes that source; there is no environment variable that removes it.
+- `STREAM_INSTANT_START` is on, and the video primer applies to that view. Primers run for the primary
+  view only. The video side can answer at once when a keyframe is kept, or when `STREAM_PLACEHOLDER`
+  is on and the data directory can serve the stand-in picture. A secondary `?view=` is never primed.
+- `/audio` answers at once. It does that once a primeable ADTS format has been saved for the source
+  (`last-audio-<id>.json`, the camera serial for view 0). The bridge writes that file from `/audio` and
+  from the first AAC-LC frame on a view-0 `/stream` opened through `live()` — the path a battery camera
+  takes — so watching only `/stream` is enough to learn it. `openReadable` carries no audio and does not
+  write the file. There is no silence stand-in for a camera that has not been heard yet: `/audio` waits
+  for the first frame, and that wait holds `DESCRIBE`.
+
+It is `false` in every other case, including instant start off, a secondary view, and no saved audio
+format yet. The summary reads the format file when it is built, so the next `devices.list` or
+`device.state` after a format is saved or forgotten carries the new value. Nothing else is pushed.
 
 The bridge does not infer cloud-poll health from device-event silence; `ok` means the HTTP endpoint answered.
 

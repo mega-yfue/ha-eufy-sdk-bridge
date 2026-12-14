@@ -85,6 +85,22 @@ test("clip: downloads the pushed recording under its cipher and serves the mp4",
   assert.deepEqual(fs.readdirSync(dir), ["last-clip-CAM1.mp4"]); // no leftover temp file
 });
 
+test("clip: a doorbell's push names its recording in file_path, kept with its codec prefix", async () => {
+  const { handler, ctx, calls } = setup();
+  // A T8214 on a HomeBase 2 sends no `p` (#156).
+  ctx.noteRecording({ deviceSn: "CAM1", cipher: 45, payload: { file_path: "h264_20261026220441" } });
+  const out = await get(handler);
+  assert.equal(out.code, 200);
+  assert.deepEqual(calls.download, [{ recording: "h264_20261026220441", cipherId: 45 }]);
+});
+
+test("clip: a push carrying both names uses `p`", async () => {
+  const { handler, ctx, calls } = setup();
+  ctx.noteRecording({ ...PUSH, payload: { p: "20260101120000", file_path: "h264_20260101120000" } });
+  await get(handler);
+  assert.deepEqual(calls.download, [{ recording: "20260101120000", cipherId: 241 }]);
+});
+
 test("clip: waits until the settle time has passed since the push", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { handler, ctx, calls } = setup({ settleMs: "30000" });

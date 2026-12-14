@@ -160,6 +160,12 @@ export function loadConfig(env = process.env) {
     // converting it is the whole fix. It costs a software encode for as long as someone watches. Empty:
     // every camera is copied, as before.
     transcodeH264: list(env.TRANSCODE_H264),
+    // Cameras served as video only, by serial: go2rtc gets no audio source for them. For a camera whose
+    // sound the bridge cannot serve — /audio answers 404 because it sends aac-eld or g711a, or its microphone
+    // is off. go2rtc dials a stream's audio sources before it answers any consumer that asks for audio, and
+    // that failed dial (a live start, then the Opus loopback) took about 5 s on a mains T8410: as long as
+    // Home Assistant's RTSP client waits, so its live view never opened. Empty: every camera keeps audio.
+    noAudio: list(env.NO_AUDIO),
     // The width a converted feed is scaled to, its height following. Encoding is the cost, and it grows with
     // the picture: a 2880x1616 S340 converted at 1280 wide took about half a desktop core in real time.
     // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
