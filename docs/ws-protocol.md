@@ -134,6 +134,7 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `power` (cameras/doorbells only) is `"battery"` or `"wired"`, decided the way the SDK decides it for its own
   live-media budget. The `battery` capability alone is not the answer: mains-only models (the T8410 above) still
   carry it.
+- `canTalk` (cameras/doorbells only) is `true` when the SDK exposes `camera().talkback` for the device, meaning `POST /talkback/<sn>` and the go2rtc `#backchannel=1` source are available.
 - `canReboot` is `true` on HomeBase/station devices, which accept `device.reboot`.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 
@@ -553,14 +554,15 @@ The retained endpoint validates secondary views and never wakes the camera or
 substitutes an image from a different optic. Live-view saves announce the selected
 optic too. Event thumbnails remain per physical device.
 
-| method + path           | returns                                                                                                              |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `GET /healthz`          | `{ ok, schemaVersion, bridgeId, auth: { state }, streaming: [sn,…] }` — always available (even before auth)          |
-| `GET /snapshot/<sn>`    | a JPEG still (`image/jpeg`). _Requires auth._                                                                        |
-| `GET /stream/<sn>`      | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. _Requires auth._                          |
-| `GET /audio/<sn>`       | live ADTS AAC-LC (`audio/aac`); `?view=` selects the same advertised optic as video. No supported audio returns 404. |
-| `GET /clip/<sn>`        | the latest detection's HomeBase 2 recording (`video/mp4`). _Requires auth._                                          |
-| `GET /last-screen/<sn>` | the last picture someone watched live (`image/jpeg`, header `x-saved-at`); 404 until watched once. _Requires auth._  |
+| method + path           | returns                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /healthz`          | `{ ok, schemaVersion, bridgeId, auth: { state }, streaming: [sn,…] }` — always available (even before auth)                                                                                                                                                                                                                                                 |
+| `GET /snapshot/<sn>`    | a JPEG still (`image/jpeg`). _Requires auth._                                                                                                                                                                                                                                                                                                               |
+| `GET /stream/<sn>`      | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. _Requires auth._                                                                                                                                                                                                                                                                 |
+| `GET /audio/<sn>`       | live ADTS AAC-LC (`audio/aac`); `?view=` selects the same advertised optic as video. No supported audio returns 404.                                                                                                                                                                                                                                        |
+| `POST /talkback/<sn>`   | stream ADTS AAC-LC (`16 kHz`) from the request body to the camera's speaker (`cam.talkback()`). **Loopback only** (`127.0.0.1` / `::1`; non-loopback returns `403`) — intended for the bundled go2rtc `#backchannel=1` producer. Returns `404` when the device has no `talkback` surface, and `200 { ok: true }` once the stream finishes. _Requires auth._ |
+| `GET /clip/<sn>`        | the latest detection's HomeBase 2 recording (`video/mp4`). _Requires auth._                                                                                                                                                                                                                                                                                 |
+| `GET /last-screen/<sn>` | the last picture someone watched live (`image/jpeg`, header `x-saved-at`); 404 until watched once. _Requires auth._                                                                                                                                                                                                                                         |
 
 **A primed `/stream` has no error status.** With `STREAM_INSTANT_START` on (the default) the bridge answers
 `200` at once for the primary view and sends the last live keyframe while the camera wakes. A failure

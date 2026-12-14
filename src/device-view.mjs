@@ -85,6 +85,7 @@ export function createDeviceView(ctx) {
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
       power: isCamera ? (onBatteryPower(m.model, m.capabilities) ? "battery" : "wired") : undefined,
+      canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
       canReboot: m.codec === "station", // HomeBase-only; drives a Reboot button in HA
     };
   }

@@ -255,3 +255,23 @@ test("a camera listed for transcoding has every optical view converted", async (
   );
   assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/SINGLE#video=copy#async\n"));
 });
+
+test("go2rtc config includes the backchannel source only for talkback-capable cameras (primary view)", async () => {
+  const { yaml } = await generate({}, [
+    {
+      sn: "TALKCAM",
+      model: "T8200",
+      stream: "/stream/TALKCAM",
+      canTalk: true,
+      views: [
+        { view: 0, id: "TALKCAM", stream: "/stream/TALKCAM" },
+        { view: 1, id: "TALKCAM_view_1", stream: "/stream/TALKCAM?view=1" },
+      ],
+    },
+    { sn: "SILENTCAM", model: "T8500", stream: "/stream/SILENTCAM", canTalk: false },
+  ]);
+  const streams = parse(yaml).streams;
+  assert.ok(streams.TALKCAM.some((s) => s.includes("/talkback/TALKCAM#backchannel=1")));
+  assert.ok(!streams.TALKCAM_view_1.some((s) => s.includes("#backchannel=1")));
+  assert.ok(!streams.SILENTCAM.some((s) => s.includes("#backchannel=1")));
+});
