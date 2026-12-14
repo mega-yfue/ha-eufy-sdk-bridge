@@ -174,6 +174,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
       await logCameraChannelMap(eufy, cams).catch(() => {});
       ctx.broadcast({ event: "ready", schemaVersion: SCHEMA_VERSION });
       void ctx.startStationStorage?.(); // a HomeBase 3's storage figures (station-storage.mjs)
+
       // Both read the P2P DB via a shared `dbChunk` stream — run sequentially so their accumulators don't
       // cross-contaminate. Non-blocking so `ready` isn't held up.
       void (async () => {

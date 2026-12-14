@@ -2,8 +2,8 @@
 // each HomeBase 3's storage report (the SDK's `readStationStorage`) and adds the size, used, free and percent
 // used of its internal storage and of its drive to that station's `state` and `device.properties`,
 // broadcasting `propertyChanged` for each figure that moved. The figures are as the station reports them, MB
-// for the internal storage and MiB for the drive; the eufy app divides the one by 1000 and the other by 1024
-// and calls both GB. An SDK without `readStationStorage` reads nothing and adds nothing.
+// for the internal storage and MiB for the drive. An SDK without `readStationStorage` reads nothing and adds
+// nothing.
 
 const STORAGE_MODELS = new Set(["T8030"]);
 
@@ -24,12 +24,10 @@ const SPECS = [...specsOf("internalStorage", "MB", "internal storage"), ...specs
 
 /**
  * One storage's figures as properties named from `prefix`. Free is what the eufy app shows as free, the
- * recording area less what is recorded, and used is the rest. None for no size, and only the size for a
- * recording area larger than the storage or more recorded than the area holds, rather than a figure that
- * can't be true.
+ * recording area less what is recorded, and used is the rest. Only the size for a recording area larger than
+ * the storage or more recorded than the area holds, rather than a figure that can't be true.
  */
 function figures(prefix, size, videoSize, videoUsed) {
-  if (!(size > 0)) return {};
   const free = videoSize - videoUsed;
   if (videoSize > size || free < 0) return { [`${prefix}Size`]: size };
   return {
@@ -73,15 +71,13 @@ export function createStationStorage(ctx) {
       read.set(sn, values);
       for (const name of new Set([...Object.keys(last), ...Object.keys(values)])) {
         const value = values[name] ?? null;
-        if (value !== (last[name] ?? null))
-          ctx.broadcast({ event: "propertyChanged", deviceSn: sn, property: name, value });
+        if (value !== last[name]) ctx.broadcast({ event: "propertyChanged", deviceSn: sn, property: name, value });
       }
     }
   }
 
   /** Read every HomeBase 3 once, unless a poll is still going. */
   function pollStationStorage() {
-    if (!enabled()) return Promise.resolve();
     polling ??= pollAll()
       .catch((e) => log(`poll failed: ${e?.message ?? e}`))
       .finally(() => (polling = undefined));
@@ -101,7 +97,7 @@ export function createStationStorage(ctx) {
   function stationStorageSpecs(sn, model) {
     if (!enabled() || !STORAGE_MODELS.has(model)) return [];
     const values = read.get(sn);
-    return SPECS.map((s) => (values ? { ...s, reported: s.name in values } : { ...s }));
+    return SPECS.map((s) => (values ? { ...s, reported: s.name in values } : s));
   }
 
   /** Start the periodic read (once), answering when the first read is done. No-op when it is off. */

@@ -66,10 +66,6 @@ test("storageProperties: each storage's size, free as the app counts it, used, a
   assert.deepEqual(storageProperties({ ...INTERNAL, ...DRIVE }), { ...internal, ...drive });
 });
 
-test("storageProperties: none from a zero size, as a HomeBase 3 with no drive fitted answers", () => {
-  assert.deepEqual(storageProperties({ drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }), {});
-});
-
 test("storageProperties: only the size from an area larger than the storage, or more recorded than the area", () => {
   for (const [videoSizeMiB, videoUsedMiB] of [
     [150, 60],
@@ -141,25 +137,14 @@ test("specs: a HomeBase 3 declares its storage properties before the first read,
   assert.deepEqual(ctx.propertySpecs(station("HB2A", "T8010")), []);
 });
 
-test("specs: a property the SDK already reports keeps the SDK's spec and value", async () => {
-  const { ctx } = setup();
-  await ctx.pollStationStorage();
-  const dev = station("HB3A", "T8030", [{ name: "driveSize", type: "number", writable: false, value: 1 }]);
-  assert.equal(ctx.propertyState(dev).driveSize, 1);
-  assert.equal(ctx.propertySpecs(dev).filter((p) => p.name === "driveSize").length, 1);
-  assert.equal(ctx.propertySpecs(dev)[0].unit, undefined);
-});
-
 test("a station with no drive carries its internal storage, with the drive's four reported false", async () => {
-  for (const none of [{}, { drive: { sizeMiB: 0, videoSizeMiB: 0, videoUsedMiB: 0 } }]) {
-    const { ctx } = setup({ read: async () => ({ ...INTERNAL, ...none }) });
-    await ctx.pollStationStorage();
-    assert.deepEqual(Object.keys(ctx.propertyState(station("HB3A", "T8030"))), INTERNAL_NAMES);
-    assert.deepEqual(
-      ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
-      [...INTERNAL_NAMES.map((n) => [n, true]), ...DRIVE_NAMES.map((n) => [n, false])],
-    );
-  }
+  const { ctx } = setup({ read: async () => INTERNAL });
+  await ctx.pollStationStorage();
+  assert.deepEqual(Object.keys(ctx.propertyState(station("HB3A", "T8030"))), INTERNAL_NAMES);
+  assert.deepEqual(
+    ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
+    [...INTERNAL_NAMES.map((n) => [n, true]), ...DRIVE_NAMES.map((n) => [n, false])],
+  );
 });
 
 test("an SDK that reads the drive alone leaves the internal storage's four unreported", async () => {
@@ -229,10 +214,22 @@ test("a failed read keeps the last figures and is logged once until a read succe
   assert.equal(failures(), 2);
 });
 
+test("a poll that can't list the devices is logged, and the next one still runs", async (t) => {
+  const logs = t.mock.method(console, "log", () => {});
+  const { ctx, calls } = setup();
+  const list = t.mock.method(ctx.eufy, "getDevices", async () => {
+    throw new Error("offline");
+  });
+  await ctx.pollStationStorage();
+  assert.ok(logs.mock.calls.some((c) => c.arguments.join(" ").includes("poll failed: offline")));
+  list.mock.restore();
+  await ctx.pollStationStorage();
+  assert.deepEqual(calls, ["HB3A"]);
+});
+
 test("an SDK without readStationStorage reads nothing and declares nothing", async () => {
   const { ctx } = setup({ sdk: false });
   await ctx.startStationStorage();
-  await ctx.pollStationStorage();
   assert.equal(ctx.state.timers.stationStorage, null);
   assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
 });
