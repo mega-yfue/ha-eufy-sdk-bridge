@@ -270,6 +270,7 @@ export function createDeviceView(ctx) {
 
   async function deviceList() {
     const devices = await eufy.getDevices();
+    ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),
     );

@@ -19,7 +19,8 @@ const INTERNAL_NAMES = [
   "internalStorageUsedPercent",
 ];
 
-function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}) {
+/** The module on a bridge that has listed its devices once, as the boot does before the first read. */
+async function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}) {
   const calls = [];
   const sent = [];
   const eufy = {
@@ -42,6 +43,7 @@ function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}
     broadcast: (msg) => sent.push(msg),
   };
   Object.assign(ctx, createStationStorage(ctx), createDeviceView(ctx));
+  await ctx.deviceList();
   return { ctx, calls, sent };
 }
 
@@ -75,7 +77,7 @@ test("storageProperties: only the size from an area larger than the storage, or 
 });
 
 test("poll: reads only HomeBase 3 stations, and the station's state carries the drive figures", async () => {
-  const { ctx, calls } = setup();
+  const { ctx, calls } = await setup();
   await ctx.pollStationStorage();
   assert.deepEqual(calls, ["HB3A"]);
   assert.deepEqual(ctx.propertyState(station("HB3A", "T8030")), {
@@ -90,7 +92,7 @@ test("poll: reads only HomeBase 3 stations, and the station's state carries the 
 test("poll: reads the stations one after another", async () => {
   let open = 0;
   let most = 0;
-  const { ctx, calls } = setup({
+  const { ctx, calls } = await setup({
     devices: [
       { sn: "HB3A", model: "T8030" },
       { sn: "HB3B", model: "T8030" },
@@ -108,13 +110,13 @@ test("poll: reads the stations one after another", async () => {
 });
 
 test("poll: one asked for while another is going joins it", async () => {
-  const { ctx, calls } = setup();
+  const { ctx, calls } = await setup();
   await Promise.all([ctx.pollStationStorage(), ctx.pollStationStorage()]);
   assert.deepEqual(calls, ["HB3A"]);
 });
 
 test("specs: a HomeBase 3 declares its storage properties before the first read, reported once read", async () => {
-  const { ctx } = setup({ read: async () => ({ ...INTERNAL, ...DRIVE }) });
+  const { ctx } = await setup({ read: async () => ({ ...INTERNAL, ...DRIVE }) });
   const before = ctx.propertySpecs(station("HB3A", "T8030"));
   assert.deepEqual(
     before.map((p) => [p.name, p.type, p.unit, p.kind, p.writable, p.reported]),
@@ -138,7 +140,7 @@ test("specs: a HomeBase 3 declares its storage properties before the first read,
 });
 
 test("a station with no drive carries its internal storage, with the drive's four reported false", async () => {
-  const { ctx } = setup({ read: async () => INTERNAL });
+  const { ctx } = await setup({ read: async () => INTERNAL });
   await ctx.pollStationStorage();
   assert.deepEqual(Object.keys(ctx.propertyState(station("HB3A", "T8030"))), INTERNAL_NAMES);
   assert.deepEqual(
@@ -148,7 +150,7 @@ test("a station with no drive carries its internal storage, with the drive's fou
 });
 
 test("an SDK that reads the drive alone leaves the internal storage's four unreported", async () => {
-  const { ctx } = setup();
+  const { ctx } = await setup();
   await ctx.pollStationStorage();
   assert.deepEqual(
     ctx.propertySpecs(station("HB3A", "T8030")).map((p) => [p.name, p.reported]),
@@ -157,7 +159,7 @@ test("an SDK that reads the drive alone leaves the internal storage's four unrep
 });
 
 test("a size-only read reports the size and leaves the other three unreported", async () => {
-  const { ctx } = setup({ read: async () => ({ drive: { sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 } }) });
+  const { ctx } = await setup({ read: async () => ({ drive: { sizeMiB: 100, videoSizeMiB: 150, videoUsedMiB: 60 } }) });
   await ctx.pollStationStorage();
   assert.deepEqual(
     ctx
@@ -170,7 +172,7 @@ test("a size-only read reports the size and leaves the other three unreported", 
 
 test("broadcasts propertyChanged for each figure that moved, and nothing when none did", async () => {
   let report = DRIVE;
-  const { ctx, sent } = setup({ read: async () => report });
+  const { ctx, sent } = await setup({ read: async () => report });
   await ctx.pollStationStorage();
   assert.equal(sent.length, 4);
   sent.length = 0;
@@ -192,7 +194,7 @@ test("broadcasts propertyChanged for each figure that moved, and nothing when no
 test("a failed read keeps the last figures and is logged once until a read succeeds", async (t) => {
   const logs = t.mock.method(console, "log", () => {});
   let fail = false;
-  const { ctx, sent } = setup({
+  const { ctx, sent } = await setup({
     read: async () => {
       if (fail) throw new Error("readStorageInfo: HB3A sent no storage report");
       return DRIVE;
@@ -214,21 +216,20 @@ test("a failed read keeps the last figures and is logged once until a read succe
   assert.equal(failures(), 2);
 });
 
-test("a poll that can't list the devices is logged, and the next one still runs", async (t) => {
-  const logs = t.mock.method(console, "log", () => {});
-  const { ctx, calls } = setup();
-  const list = t.mock.method(ctx.eufy, "getDevices", async () => {
-    throw new Error("offline");
-  });
+test("poll: fetches no device list of its own, and reads the HomeBase 3s of the latest one", async (t) => {
+  const { ctx, calls } = await setup();
+  const list = t.mock.method(ctx.eufy, "getDevices", async () => [{ sn: "HB3B", model: "T8030" }]);
   await ctx.pollStationStorage();
-  assert.ok(logs.mock.calls.some((c) => c.arguments.join(" ").includes("poll failed: offline")));
-  list.mock.restore();
   await ctx.pollStationStorage();
-  assert.deepEqual(calls, ["HB3A"]);
+  assert.equal(list.mock.callCount(), 0);
+  assert.deepEqual(calls, ["HB3A", "HB3A"]);
+  await ctx.deviceList(); // a host's next poll finds one added and the other gone
+  await ctx.pollStationStorage();
+  assert.deepEqual(calls, ["HB3A", "HB3A", "HB3B"]);
 });
 
 test("an SDK without readStationStorage reads nothing and declares nothing", async () => {
-  const { ctx } = setup({ sdk: false });
+  const { ctx } = await setup({ sdk: false });
   await ctx.startStationStorage();
   assert.equal(ctx.state.timers.stationStorage, null);
   assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
@@ -239,7 +240,7 @@ test("STATION_STORAGE_POLL_MS: 30 min by default, 0 turns the read off, anything
   assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "600000" }).cfg.stationStoragePollMs, 600_000);
   assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "soon" }).cfg.stationStoragePollMs, 1_800_000);
   assert.equal(loadConfig({ ...env, STATION_STORAGE_POLL_MS: "0" }).cfg.stationStoragePollMs, 0);
-  const { ctx, calls } = setup({ vars: { STATION_STORAGE_POLL_MS: "0" } });
+  const { ctx, calls } = await setup({ vars: { STATION_STORAGE_POLL_MS: "0" } });
   await ctx.startStationStorage();
   assert.deepEqual(calls, []);
   assert.equal(ctx.state.timers.stationStorage, null);
@@ -250,7 +251,7 @@ test("start: until every station has been read once, all are read again after 1 
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   t.mock.method(console, "log", () => {});
   let up = false;
-  const { ctx, calls } = setup({
+  const { ctx, calls } = await setup({
     devices: [
       { sn: "HB3A", model: "T8030" },
       { sn: "HB3B", model: "T8030" },
@@ -282,7 +283,7 @@ test("start: until every station has been read once, all are read again after 1 
 test("start: the last retry comes before the next poll", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   t.mock.method(console, "log", () => {});
-  const { ctx, calls } = setup({
+  const { ctx, calls } = await setup({
     read: async () => {
       throw new Error("no P2P session");
     },
@@ -299,7 +300,7 @@ test("start: the last retry comes before the next poll", async (t) => {
 test("start: no retry is planned once the shutdown has cleared the timer", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   t.mock.method(console, "log", () => {});
-  const { ctx } = setup({
+  const { ctx } = await setup({
     read: async () => {
       throw new Error("no P2P session");
     },
@@ -314,7 +315,7 @@ test("start: no retry is planned once the shutdown has cleared the timer", async
 test("start: one timer, with a first read right away", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.mock.method(console, "log", () => {});
-  const { ctx, calls } = setup();
+  const { ctx, calls } = await setup();
   await ctx.startStationStorage();
   await ctx.startStationStorage();
   assert.deepEqual(calls, ["HB3A"]);

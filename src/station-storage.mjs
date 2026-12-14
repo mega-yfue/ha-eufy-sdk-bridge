@@ -51,15 +51,23 @@ export function createStationStorage(ctx) {
   const { cfg, eufy } = ctx;
   const log = (...a) => console.log("[bridge:station-storage]", ...a);
   const read = new Map(); // station sn -> the properties of its last good read
+  let stations = []; // the HomeBase 3 serials in the latest device list
   const failing = new Set(); // stations whose last read failed, so a failure streak is logged once
   let polling;
 
   const enabled = () => cfg.stationStoragePollMs > 0 && typeof eufy.readStationStorage === "function";
 
+  /**
+   * Take the HomeBase 3s from a device list the bridge has just fetched. A read never fetches one, since that
+   * wakes standalone battery cameras.
+   */
+  function noteStorageStations(devices) {
+    stations = devices.filter((d) => STORAGE_MODELS.has(d.model)).map((d) => d.sn);
+  }
+
   /** Read each HomeBase 3 in turn, answering whether every one has been read at least once. */
   async function pollAll() {
-    const stations = (await eufy.getDevices()).filter((d) => STORAGE_MODELS.has(d.model));
-    for (const { sn } of stations) {
+    for (const sn of stations) {
       let values;
       try {
         values = storageProperties(await eufy.readStationStorage(sn));
@@ -76,14 +84,12 @@ export function createStationStorage(ctx) {
         if (value !== last[name]) ctx.broadcast({ event: "propertyChanged", deviceSn: sn, property: name, value });
       }
     }
-    return stations.every(({ sn }) => read.has(sn));
+    return stations.every((sn) => read.has(sn));
   }
 
   /** Read every HomeBase 3 once, unless a poll is still going. */
   function pollStationStorage() {
-    polling ??= pollAll()
-      .catch((e) => log(`poll failed: ${e?.message ?? e}`))
-      .finally(() => (polling = undefined));
+    polling ??= pollAll().finally(() => (polling = undefined));
     return polling;
   }
 
@@ -122,5 +128,5 @@ export function createStationStorage(ctx) {
     retryUnread(await pollStationStorage(), FIRST_RETRY_MS);
   }
 
-  return { startStationStorage, pollStationStorage, stationStorageState, stationStorageSpecs };
+  return { noteStorageStations, startStationStorage, pollStationStorage, stationStorageState, stationStorageSpecs };
 }
