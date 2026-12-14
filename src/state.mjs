@@ -28,6 +28,7 @@ export function createState() {
       recordings: null,
       recordingsMidnight: null,
       stationStorage: null,
+      stationStorageRetry: null,
     },
 
     clients: new Set(), // connected WS clients (broadcast targets)

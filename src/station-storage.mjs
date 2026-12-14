@@ -6,6 +6,7 @@
 // nothing.
 
 const STORAGE_MODELS = new Set(["T8030"]);
+const FIRST_RETRY_MS = 60_000;
 
 const specsOf = (prefix, unit, what) =>
   [
@@ -55,6 +56,7 @@ export function createStationStorage(ctx) {
 
   const enabled = () => cfg.stationStoragePollMs > 0 && typeof eufy.readStationStorage === "function";
 
+  /** Read each HomeBase 3 in turn, answering whether every one has been read at least once. */
   async function pollAll() {
     const stations = (await eufy.getDevices()).filter((d) => STORAGE_MODELS.has(d.model));
     for (const { sn } of stations) {
@@ -74,6 +76,7 @@ export function createStationStorage(ctx) {
         if (value !== last[name]) ctx.broadcast({ event: "propertyChanged", deviceSn: sn, property: name, value });
       }
     }
+    return stations.every(({ sn }) => read.has(sn));
   }
 
   /** Read every HomeBase 3 once, unless a poll is still going. */
@@ -100,12 +103,23 @@ export function createStationStorage(ctx) {
     return SPECS.map((s) => (values ? { ...s, reported: s.name in values } : s));
   }
 
+  /**
+   * Until every HomeBase 3 has been read once, read again after `waitMs`, doubling it each time, so a station
+   * that is slow to connect at startup doesn't go without figures for a whole poll interval.
+   */
+  function retryUnread(allRead, waitMs) {
+    if (allRead || waitMs * 2 > cfg.stationStoragePollMs || !ctx.state.timers.stationStorage) return;
+    ctx.state.timers.stationStorageRetry = setTimeout(async () => {
+      retryUnread(await pollStationStorage(), waitMs * 2);
+    }, waitMs);
+  }
+
   /** Start the periodic read (once), answering when the first read is done. No-op when it is off. */
-  function startStationStorage() {
-    if (!enabled() || ctx.state.timers.stationStorage) return Promise.resolve();
+  async function startStationStorage() {
+    if (!enabled() || ctx.state.timers.stationStorage) return;
     log(`reading HomeBase 3 storage every ${Math.round(cfg.stationStoragePollMs / 1000)} s`);
     ctx.state.timers.stationStorage = setInterval(() => void pollStationStorage(), cfg.stationStoragePollMs);
-    return pollStationStorage();
+    retryUnread(await pollStationStorage(), FIRST_RETRY_MS);
   }
 
   return { startStationStorage, pollStationStorage, stationStorageState, stationStorageSpecs };

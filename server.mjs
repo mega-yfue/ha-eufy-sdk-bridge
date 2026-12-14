@@ -153,7 +153,8 @@ async function shutdown() {
   clearTimeout(timers.recordingsMidnight);
   timers.recordings = timers.recordingsMidnight = null; // a sweep still finishing plans no further read
   clearInterval(timers.stationStorage);
-  timers.stationStorage = null;
+  clearTimeout(timers.stationStorageRetry);
+  timers.stationStorage = null; // a read still finishing plans no retry
   flags.go2rtcProc?.kill();
   await closeStreamClients();
   await ctx.stopSolix?.();

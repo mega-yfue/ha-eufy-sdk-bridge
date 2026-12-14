@@ -246,6 +246,71 @@ test("STATION_STORAGE_POLL_MS: 30 min by default, 0 turns the read off, anything
   assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
 });
 
+test("start: until every station has been read once, all are read again after 1 min, then 2", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  t.mock.method(console, "log", () => {});
+  let up = false;
+  const { ctx, calls } = setup({
+    devices: [
+      { sn: "HB3A", model: "T8030" },
+      { sn: "HB3B", model: "T8030" },
+    ],
+    read: async (sn) => {
+      if (sn === "HB3B" && !up) throw new Error("no P2P session");
+      return DRIVE;
+    },
+  });
+  const tick = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise((r) => setImmediate(r));
+  };
+  await ctx.startStationStorage();
+  await tick(59_999);
+  assert.equal(calls.length, 2);
+  await tick(1);
+  assert.equal(calls.length, 4);
+  await tick(60_000);
+  assert.equal(calls.length, 4);
+  up = true;
+  await tick(60_000);
+  assert.equal(calls.length, 6);
+  await tick(20 * 60_000);
+  assert.equal(calls.length, 6);
+  clearInterval(ctx.state.timers.stationStorage);
+});
+
+test("start: the last retry comes before the next poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  t.mock.method(console, "log", () => {});
+  const { ctx, calls } = setup({
+    read: async () => {
+      throw new Error("no P2P session");
+    },
+  });
+  await ctx.startStationStorage();
+  for (let min = 1; min <= 35; min++) {
+    t.mock.timers.tick(60_000);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(calls.length, 6); // at start, after 1, 3, 7 and 15 min, then the 30 min poll
+  clearInterval(ctx.state.timers.stationStorage);
+});
+
+test("start: no retry is planned once the shutdown has cleared the timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  t.mock.method(console, "log", () => {});
+  const { ctx } = setup({
+    read: async () => {
+      throw new Error("no P2P session");
+    },
+  });
+  const started = ctx.startStationStorage();
+  clearInterval(ctx.state.timers.stationStorage);
+  ctx.state.timers.stationStorage = null;
+  await started;
+  assert.equal(ctx.state.timers.stationStorageRetry, null);
+});
+
 test("start: one timer, with a first read right away", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.mock.method(console, "log", () => {});
