@@ -23,8 +23,13 @@ const HEVC_MODELS = ["T8170"]; // SoloCam S340 (verified HEVC Annex-B)
  * Whether a generated go2rtc source includes this view's live audio (the `/audio` URL and the Opus
  * loopback). `cfg.liveAudio === false` is the off switch (tests), honoured here so a device summary
  * cannot advertise audio the YAML left out.
+ *
+ * A camera listed in NO_AUDIO (`cfg.noAudio`) is left video-only too. go2rtc dials every audio source of a
+ * stream before it answers a consumer that asks for audio, so an /audio the bridge cannot serve (a camera
+ * sending aac-eld, a microphone that is off) costs a live start plus the failed Opus loopback first: about
+ * 5 s on a mains T8410, as long as Home Assistant's RTSP client waits, so its live view never opened.
  */
-export const restreamCarriesLiveAudio = (cfg) => cfg?.liveAudio !== false;
+export const restreamCarriesLiveAudio = (cfg, sn) => cfg?.liveAudio !== false && !cfg?.noAudio?.includes(sn);
 
 // A converted camera's keyframe is rate-capped near the size the eufy cameras send themselves —
 // uncapped, x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
@@ -70,7 +75,7 @@ export function cameraStreams(cfg, devices) {
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
       streams.set(
         view.id,
-        restreamCarriesLiveAudio(cfg)
+        restreamCarriesLiveAudio(cfg, d.sn)
           ? [
               `ffmpeg:${base}${view.stream}${video}#async${input}`,
               `${base}${audioPath}`,

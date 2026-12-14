@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "yaml";
 
-import { writeGo2rtcConfig } from "../go2rtc-config.mjs";
+import { restreamCarriesLiveAudio, writeGo2rtcConfig } from "../go2rtc-config.mjs";
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
 import { createWsServer } from "../src/ws-server.mjs";
@@ -100,6 +100,15 @@ test("each camera's audio is read by go2rtc itself, with an Opus loopback for We
   );
   assert.equal(parse(yaml).ffmpeg.eufy_audio_timestamps, "-af asetpts=N/SR/TB");
   assert.ok(!yaml.includes("audio=copy"), "an ffmpeg copy of raw ADTS fails on RTSP and loses the audio track");
+});
+
+test("a camera listed in NO_AUDIO gets no audio source and no Opus loopback, others keep theirs", async () => {
+  const { yaml } = await generate({ noAudio: ["CAM1"] });
+  const { streams } = parse(yaml);
+  assert.deepEqual(streams.CAM1, ["ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async"]);
+  assert.ok(streams.CAM2.includes("http://127.0.0.1:3000/audio/CAM2"));
+  assert.equal(restreamCarriesLiveAudio({ noAudio: ["CAM1"] }, "CAM1"), false);
+  assert.equal(restreamCarriesLiveAudio({ noAudio: ["CAM1"] }, "CAM2"), true);
 });
 
 test("secondary NVR audio and Opus loopback retain the advertised optical source", async () => {
