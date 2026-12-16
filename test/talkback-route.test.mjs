@@ -144,3 +144,42 @@ test("POST /talkback/:sn stops talkback and drops the lease on an early client c
   await until(() => s.talks[0].stops === 1 && s.dropped.includes("CAM1"), "talkback stopped and lease dropped");
   assert.equal(s.talks[0].ended, false);
 });
+
+test("POST /talkback/:sn pauses request on write backpressure and resumes on drain", async (t) => {
+  const s = await setup({ hasTalkback: true });
+  t.after(s.close);
+
+  let paused = 0;
+  let resumed = 0;
+  const req = new EventEmitter();
+  req.method = "POST";
+  req.url = "/talkback/CAM1";
+  req.headers = { host: "127.0.0.1:3000" };
+  req.socket = { remoteAddress: "127.0.0.1" };
+  req.destroyed = false;
+  req.pause = () => paused++;
+  req.resume = () => resumed++;
+  const res = {
+    headersSent: false,
+    writeHead() {
+      this.headersSent = true;
+    },
+    end() {},
+  };
+
+  await s.handler(req, res);
+  assert.equal(s.talks.length, 1);
+  s.talks[0].write = (chunk) => {
+    s.talks[0].chunks.push(Buffer.from(chunk));
+    return false;
+  };
+  req.emit("data", Buffer.from("chunk1"));
+  assert.equal(paused, 1);
+  assert.equal(resumed, 0);
+
+  s.talks[0].emit("drain");
+  assert.equal(resumed, 1);
+
+  req.emit("end");
+  s.talks[0].emit("finished");
+});

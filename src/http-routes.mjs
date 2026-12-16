@@ -338,8 +338,11 @@ export function createHttpHandler(ctx) {
           if (!closed) {
             if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
             bytes += chunk.length;
-            talk.write(chunk);
+            if (talk.write(chunk) === false) req.pause();
           }
+        });
+        talk.on("drain", () => {
+          if (!closed) req.resume();
         });
         req.on("end", () => {
           ended = true;
