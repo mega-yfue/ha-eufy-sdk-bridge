@@ -27,6 +27,35 @@ const AUTHED_COMMANDS = new Set([
   "stream.stop",
 ]);
 
+/**
+ * Run one login step a client drives and log what eufy made of it. The client gets the same result in its
+ * reply, but a frontend can reduce it to "not accepted" or "unknown error", and the bridge log said nothing,
+ * so a wrong answer, an expired captcha and a cooldown looked the same. The answer or code is never logged.
+ */
+export async function loggedAuthStep(step, run, log = console) {
+  let result;
+  try {
+    result = await run();
+  } catch (e) {
+    const code = e?.code != null ? ` (code ${e.code})` : "";
+    const wait = Number.isFinite(e?.retryAfterMs) ? `; eufy asks to wait ${Math.ceil(e.retryAfterMs / 1000)} s` : "";
+    log.error(`[bridge] login: ${step} refused by eufy${code}: ${e?.message ?? e}${wait}`);
+    throw e;
+  }
+  const outcome =
+    result?.status === "ok"
+      ? "accepted, logged in"
+      : result?.status === "2fa"
+        ? `accepted, eufy sent a verification code${result.method ? ` by ${result.method}` : ""}`
+        : result?.status === "captcha"
+          ? result.retry
+            ? "not accepted by eufy, a new captcha was issued (wrong or expired answer)"
+            : "eufy asks for a captcha"
+          : `answered with status ${result?.status}`;
+  log.log(`[bridge] login: ${step} ${outcome}`);
+  return result;
+}
+
 export function createWsServer(ctx, httpServer) {
   const { cfg, eufy, SCHEMA_VERSION, DEBUG, dbg } = ctx;
   const { flags, clients } = ctx.state;
@@ -120,14 +149,18 @@ export function createWsServer(ctx, httpServer) {
           return reply({ auth: ctx.authStatus(), bridgeId: ctx.bridgeId });
         case "auth.submit": {
           // A 2FA code (`code`) or a captcha answer (`captcha`). The pending id/token is held in the SDK.
-          if (msg.captcha != null) await ctx.applyLogin(await eufy.solveCaptcha(String(msg.captcha)));
-          else if (msg.code != null) await ctx.applyLogin(await eufy.submitVerifyCode(String(msg.code)));
+          if (msg.captcha != null)
+            await ctx.applyLogin(await loggedAuthStep("captcha answer", () => eufy.solveCaptcha(String(msg.captcha))));
+          else if (msg.code != null)
+            await ctx.applyLogin(
+              await loggedAuthStep("verification code", () => eufy.submitVerifyCode(String(msg.code))),
+            );
           else return fail("auth.submit needs { code } (2FA) or { captcha } (captcha answer)");
           return reply({ auth: ctx.authStatus() });
         }
         case "auth.retrigger":
           // Re-request a fresh challenge (new captcha image / new 2FA code).
-          await ctx.applyLogin(await eufy.login());
+          await ctx.applyLogin(await loggedAuthStep("new login challenge", () => eufy.login()));
           return reply({ auth: ctx.authStatus() });
 
         // ── Anker Solix status / challenge (not device controls — no target device / graceful when off) ──
