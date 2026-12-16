@@ -27,6 +27,8 @@ export function createState() {
       go2rtcRegistry: null,
       recordings: null,
       recordingsMidnight: null,
+      stationStorage: null,
+      stationStorageRetry: null,
     },
 
     clients: new Set(), // connected WS clients (broadcast targets)

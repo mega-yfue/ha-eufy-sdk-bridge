@@ -210,6 +210,15 @@ from `state` (same `name`).
 has, so a read-only one would show no value; a host can keep it out of view (the integration creates it
 disabled). It flips to `true` on the poll that first carries the value. Absent on an older SDK.
 
+A **HomeBase 3** (T8030) also carries its storage figures, read by the bridge every
+`STATION_STORAGE_POLL_MS`. For its internal storage they are `internalStorageSize`, `internalStorageUsed` and
+`internalStorageFree` in MB, and `internalStorageUsedPercent`. For its drive they are `driveSize`, `driveUsed`
+and `driveFree` in MiB (the eufy app shows the same numbers in GiB, as GB), and `driveUsedPercent`. All eight
+are always declared. `reported` is absent until the first read, then says whether that read carried the
+figure, so a station with no drive then declares the drive's four `reported: false`. Each change is broadcast
+as `propertyChanged` with its `value`. They need an SDK with `readStationStorage`, and are absent without one
+or with `STATION_STORAGE_POLL_MS=0`.
+
 The response also includes `decodedProperties: { bound, details }`. Each detail retains the SDK's
 `capability`, `accessor` and `reads` descriptors without re-deriving types or enum labels. `bound: false`
 and empty `details` distinguish an unbound model from a bound surface with no reads. Cache this

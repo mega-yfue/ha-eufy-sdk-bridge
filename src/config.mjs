@@ -188,6 +188,10 @@ export function loadConfig(env = process.env) {
     // keeping each one's path inside it. Unset: recordings stay in RECORDINGS_DIR.
     recordingsOldDir: env.RECORDINGS_OLD_DIR || undefined,
     recordingsOldDays: positiveInt(env.RECORDINGS_OLD_DAYS) ?? 30,
+    // How often each HomeBase 3's storage figures are read (see station-storage.mjs). Default 30 min. 0 turns
+    // the read off, and a HomeBase 3 then declares no storage properties.
+    stationStoragePollMs:
+      env.STATION_STORAGE_POLL_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_STORAGE_POLL_MS) ?? 1_800_000),
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four

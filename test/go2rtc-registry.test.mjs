@@ -295,7 +295,7 @@ test("an existing runtime source missing from YAML is persisted without replacem
   );
 });
 
-test("boot wires SDK roster events and one periodic reconciliation without starting real media", async (t) => {
+test("boot wires SDK roster events, the storage read and one periodic reconciliation without starting real media", async (t) => {
   const f = await fixture(t, []);
   f.ctx.state.flags.ready = false;
   f.ctx.state.flags.go2rtcProc = undefined;
@@ -310,6 +310,7 @@ test("boot wires SDK roster events and one periodic reconciliation without start
     syncGo2rtcRegistry: t.mock.fn(async () => {}),
     rememberGo2rtcDevice: t.mock.fn(async () => {}),
     forgetGo2rtcDevice: t.mock.fn(async () => {}),
+    startStationStorage: t.mock.fn(async () => {}),
   });
   const process = Object.assign(new EventEmitter(), { kill() {} });
   const spawn = t.mock.fn(() => process);
@@ -319,6 +320,7 @@ test("boot wires SDK roster events and one periodic reconciliation without start
   await boot.completeBoot();
   await boot.completeBoot();
   assert.equal(spawn.mock.callCount(), 1);
+  assert.equal(f.ctx.startStationStorage.mock.callCount(), 1);
   assert.equal(f.ctx.eufy.listenerCount("deviceAdded"), 1);
   assert.equal(f.ctx.eufy.listenerCount("deviceRemoved"), 1);
   f.ctx.eufy.emit("deviceAdded", { sn: "LATE" });

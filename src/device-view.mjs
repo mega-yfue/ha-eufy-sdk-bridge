@@ -101,9 +101,12 @@ export function createDeviceView(ctx) {
     return typeof stationSn === "string" && stationSn ? { stationSn } : {};
   }
 
-  /** Live property values as a flat `{ name: value }` map (reading schedules a background refresh). */
+  /**
+   * Live property values as a flat `{ name: value }` map (reading schedules a background refresh), plus a
+   * HomeBase 3's storage figures (station-storage.mjs).
+   */
   function propertyState(dev) {
-    const out = {};
+    const out = { ...ctx.stationStorageState?.(dev.sn) };
     for (const [name, pv] of Object.entries(dev.getProperties())) out[name] = pv.value;
     return out;
   }
@@ -260,11 +263,14 @@ export function createDeviceView(ctx) {
         });
       }
     }
-    return [...reported, ...writeOnly];
+    // A HomeBase 3's storage figures, read by the bridge (station-storage.mjs).
+    const storage = ctx.stationStorageSpecs?.(dev.sn, dev.describe?.().model) ?? [];
+    return [...reported, ...writeOnly, ...storage];
   }
 
   async function deviceList() {
     const devices = await eufy.getDevices();
+    ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),
     );
