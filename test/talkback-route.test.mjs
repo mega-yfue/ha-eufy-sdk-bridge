@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
 
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
@@ -23,7 +24,7 @@ async function until(cond, what) {
   assert.fail(`timed out waiting for: ${what}`);
 }
 
-async function setup({ hasTalkback = true } = {}) {
+async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" });
   const state = createState();
   state.flags.ready = true;
@@ -33,13 +34,23 @@ async function setup({ hasTalkback = true } = {}) {
     ...(hasTalkback && {
       talkback: async () => {
         const talk = new EventEmitter();
+        talk.codec = codec;
         talk.chunks = [];
         talk.ended = false;
         talk.stops = 0;
-        talk.write = (chunk) => void talk.chunks.push(Buffer.from(chunk));
-        talk.end = () => {
-          talk.ended = true;
-        };
+        talk.writable = () =>
+          new Writable({
+            highWaterMark: 8,
+            write(chunk, _enc, cb) {
+              talk.chunks.push(Buffer.from(chunk));
+              if (writeImpl) return writeImpl(chunk, cb);
+              cb();
+            },
+            final(cb) {
+              talk.ended = true;
+              cb();
+            },
+          });
         talk.stop = async () => {
           talk.stops++;
         };
@@ -145,20 +156,34 @@ test("POST /talkback/:sn stops talkback and drops the lease on an early client c
   assert.equal(s.talks[0].ended, false);
 });
 
-test("POST /talkback/:sn pauses request on write backpressure and resumes on drain", async (t) => {
-  const s = await setup({ hasTalkback: true });
+test("POST /talkback/:sn rejects non-aac-lc codecs with 415, stops talkback, and drops the lease", async (t) => {
+  const s = await setup({ hasTalkback: true, codec: "aac-eld" });
   t.after(s.close);
 
-  let paused = 0;
-  let resumed = 0;
-  const req = new EventEmitter();
+  const res = await fetch(`http://127.0.0.1:${s.port}/talkback/CAM1`, { method: "POST", body: "abc" });
+  assert.equal(res.status, 415);
+  const body = await res.json();
+  assert.match(body.error, /aac-eld/);
+  assert.equal(s.talks.length, 1);
+  assert.equal(s.talks[0].stops, 1);
+  assert.deepEqual(s.dropped, ["CAM1"]);
+});
+
+test("POST /talkback/:sn pipes through talk.writable() so backpressure pauses the request until drained", async (t) => {
+  const callbacks = [];
+  const s = await setup({
+    hasTalkback: true,
+    writeImpl: (_chunk, cb) => {
+      callbacks.push(cb);
+    },
+  });
+  t.after(s.close);
+
+  const req = new PassThrough({ highWaterMark: 8 });
   req.method = "POST";
   req.url = "/talkback/CAM1";
   req.headers = { host: "127.0.0.1:3000" };
   req.socket = { remoteAddress: "127.0.0.1" };
-  req.destroyed = false;
-  req.pause = () => paused++;
-  req.resume = () => resumed++;
   const res = {
     headersSent: false,
     writeHead() {
@@ -169,17 +194,19 @@ test("POST /talkback/:sn pauses request on write backpressure and resumes on dra
 
   await s.handler(req, res);
   assert.equal(s.talks.length, 1);
-  s.talks[0].write = (chunk) => {
-    s.talks[0].chunks.push(Buffer.from(chunk));
-    return false;
-  };
-  req.emit("data", Buffer.from("chunk1"));
-  assert.equal(paused, 1);
-  assert.equal(resumed, 0);
 
-  s.talks[0].emit("drain");
-  assert.equal(resumed, 1);
+  // First chunk exceeds highWaterMark (8) while its callback is held, so pipe() pauses req.
+  req.write(Buffer.from("1234567890"));
+  req.write(Buffer.from("abcdefghij"));
+  await until(() => callbacks.length === 1, "first chunk reached writable()");
+  assert.equal(req.readableFlowing, false);
 
-  req.emit("end");
+  // Releasing the held callback drains the Writable and resumes req for the queued second chunk.
+  callbacks.shift()();
+  await until(() => callbacks.length === 1 && s.talks[0].chunks.length === 2, "second chunk flowed after drain");
+  callbacks.shift()();
+
+  req.end();
+  await until(() => s.talks[0].ended === true, "writable() final ended talkback");
   s.talks[0].emit("finished");
 });

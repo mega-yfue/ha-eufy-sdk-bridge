@@ -316,16 +316,28 @@ export function createHttpHandler(ctx) {
           dropClient(sn, lease);
           return;
         }
+        if (talk.codec !== "aac-lc") {
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+          return json(res, 415, { error: `unsupported talkback codec: ${talk.codec ?? "unknown"}` });
+        }
         ctx.eventLog?.(`/talkback ${sn} opened`);
+        const sink = talk.writable();
         let closed = false;
         let ended = false;
         let bytes = 0;
         const cleanup = () => {
           if (closed) return;
           closed = true;
+          req.unpipe(sink);
           ctx.eventLog?.(`/talkback ${sn} closed (${bytes}B)`);
           void talk.stop().catch(() => {});
           dropClient(sn, lease);
+        };
+        const onTalkError = (e) => {
+          ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
+          cleanup();
+          if (!res.headersSent) json(res, 502, { error: String(e?.message ?? e) });
         };
         talk.once("finished", () => {
           if (!res.headersSent) {
@@ -338,25 +350,18 @@ export function createHttpHandler(ctx) {
           if (!closed) {
             if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
             bytes += chunk.length;
-            if (talk.write(chunk) === false) req.pause();
           }
-        });
-        talk.on("drain", () => {
-          if (!closed) req.resume();
         });
         req.on("end", () => {
           ended = true;
-          if (!closed) talk.end();
         });
         req.on("close", () => {
           if (!ended) cleanup();
         });
         req.on("error", cleanup);
-        talk.on("error", (e) => {
-          ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
-          cleanup();
-          if (!res.headersSent) json(res, 502, { error: String(e?.message ?? e) });
-        });
+        sink.on("error", onTalkError);
+        talk.on("error", onTalkError);
+        req.pipe(sink);
       } catch (e) {
         if (talk) void talk.stop().catch(() => {});
         if (lease) dropClient(sn, lease);
