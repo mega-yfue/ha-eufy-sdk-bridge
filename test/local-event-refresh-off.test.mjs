@@ -2,15 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import { createWarmup } from "../src/warmup.mjs";
+import { loadConfig } from "../src/config.mjs";
 
-/** createWarmup over a fake SDK that records every station DB query it is asked to make. */
-function setup(localEventRefresh) {
+/**
+ * createWarmup over a fake SDK that records every station DB query it is asked to make. The context is built
+ * the way server.mjs builds it (`{ ...loadConfig(env), … }`), so the flag is read from where it really lands.
+ */
+function setup(flag) {
   const asked = [];
+  const env = {
+    EUFY_EMAIL: "x@y.z",
+    EUFY_PASSWORD: "pw",
+    ...(flag === undefined ? {} : { EUFY_LOCAL_EVENT_REFRESH: flag }),
+  };
   const ctx = {
+    ...loadConfig(env),
     eventImageDir: os.tmpdir(),
     eventLog: () => {},
     broadcast: () => {},
-    localEventRefresh,
     state: { faceNames: new Map() },
     eufy: {
       getP2pSessions: () => new Map([["HB1", {}]]),
@@ -28,7 +37,7 @@ function setup(localEventRefresh) {
 }
 
 test("EUFY_LOCAL_EVENT_REFRESH=0 makes the local-storage warm-ups and refreshes no-ops", async () => {
-  const { warm, asked } = setup(false);
+  const { warm, asked } = setup("0");
   await warm.warmFaceRoster();
   await warm.warmLastEventImages();
   warm.onDetectionRefresh("T8423X00000000");
@@ -41,7 +50,7 @@ test("EUFY_LOCAL_EVENT_REFRESH=0 makes the local-storage warm-ups and refreshes 
 });
 
 test("default (flag on) still queries the station roster", async () => {
-  const { warm, asked } = setup(true);
+  const { warm, asked } = setup(undefined);
   await warm.warmFaceRoster();
   assert.deepEqual(asked, ["faces:HB1"]);
 });

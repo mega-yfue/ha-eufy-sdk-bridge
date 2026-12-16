@@ -272,7 +272,17 @@ export function createWarmup(ctx) {
       session.isConnected &&
       session.queryDatabase("history_record_info", { accountId, innerCmd: 10000, query: HISTORY_TABLE_QUERY });
     send();
-    setTimeout(send, 1500);
+    // The resend can land after this read has finished and the caller has released the DB lock, while the
+    // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
+    // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
+    // resend that still collides is dropped: it only repeats a read that is already in flight.
+    const resend = setTimeout(() => {
+      try {
+        send();
+      } catch (err) {
+        ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
+      }
+    }, 1500);
 
     // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
     // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
@@ -287,6 +297,7 @@ export function createWarmup(ctx) {
         break;
       }
     }
+    clearTimeout(resend);
     session.off?.("dbChunk", onChunk);
 
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
@@ -733,7 +744,7 @@ export function createWarmup(ctx) {
   // face-roster + last-event warm-ups, and the /event-image auto-heal. The push-thumbnail path
   // (refreshStoredSnapshotFor), explicit /event-image force (forceRefreshEventImage) and live streaming
   // are untouched.
-  const localEventRefresh = ctx.localEventRefresh !== false;
+  const localEventRefresh = ctx.cfg?.localEventRefresh !== false; // EUFY_LOCAL_EVENT_REFRESH, from loadConfig().cfg
   const noop = () => {};
   const noopAsync = async () => {};
   return {
