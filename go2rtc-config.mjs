@@ -44,7 +44,7 @@ function videoParams(cfg, sn) {
 }
 
 /** The same video/audio sources for startup YAML and cameras discovered after boot. */
-export function cameraStreams(cfg, devices) {
+export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) {
   const streams = new Map();
   for (const d of devices.filter(isCamera)) {
     // A stream id per camera serial; the source is this bridge's own HTTP feed.
@@ -73,16 +73,19 @@ export function cameraStreams(cfg, devices) {
       // summary's `restreamAudio` stays false (see restream-audio.mjs). `#raw=eufy_audio_timestamps`
       // is the whitespace-free named template go2rtc's dynamic-source API needs.
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
-      streams.set(
-        view.id,
-        restreamCarriesLiveAudio(cfg, d.sn)
-          ? [
-              `ffmpeg:${base}${view.stream}${video}#async${input}`,
-              `${base}${audioPath}`,
-              `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
-            ]
-          : [`ffmpeg:${base}${view.stream}${video}#async${input}`],
-      );
+      const sources = restreamCarriesLiveAudio(cfg, d.sn)
+        ? [
+            `ffmpeg:${base}${view.stream}${video}#async${input}`,
+            `${base}${audioPath}`,
+            `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
+          ]
+        : [`ffmpeg:${base}${view.stream}${video}#async${input}`];
+      if (includeBackchannel && d.canTalk && view.id === d.sn) {
+        sources.push(
+          `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac 2 -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1`,
+        );
+      }
+      streams.set(view.id, sources);
     }
   }
   return streams;

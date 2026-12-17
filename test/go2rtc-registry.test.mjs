@@ -330,3 +330,19 @@ test("boot wires SDK roster events, the storage read and one periodic reconcilia
   t.mock.timers.tick(30_000);
   assert.equal(f.ctx.syncGo2rtcRegistry.mock.callCount(), 1);
 });
+
+test("late talk-capable cameras register video and audio without failing go2rtc whitespace validation", async (t) => {
+  const f = await fixture(t);
+  f.ctx.deviceList = async () => [{ sn: "LATETALK", model: "T8200", stream: "/stream/LATETALK", canTalk: true }];
+  await f.syncGo2rtcRegistry();
+
+  const added = f.calls.filter((call) => call.method === "PUT");
+  assert.deepEqual(
+    added.map((call) => call.name),
+    ["LATETALK"],
+  );
+  assert.equal(added[0].sources.length, 3);
+  assert.ok(added[0].sources.every((source) => !/\s/.test(source)));
+  assert.ok(Object.hasOwn(f.live, "LATETALK"));
+  assert.deepEqual((await f.saved()).streams.LATETALK, added[0].sources);
+});

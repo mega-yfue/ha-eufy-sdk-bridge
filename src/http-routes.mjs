@@ -294,6 +294,83 @@ export function createHttpHandler(ctx) {
 
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
 
+    if (kind === "talkback" && sn && req.method === "POST") {
+      const remote = req.socket?.remoteAddress;
+      if (remote !== "127.0.0.1" && remote !== "::1" && remote !== "::ffff:127.0.0.1") {
+        return json(res, 403, { error: "talkback is only allowed from loopback" });
+      }
+      let lease;
+      let talk;
+      try {
+        lease = openStreamClient(sn, cfg);
+        const sc = await lease;
+        const dev = await sc.getDevice(sn);
+        const cam = dev?.camera?.();
+        if (!cam?.talkback) {
+          dropClient(sn, lease);
+          return json(res, 404, { error: "talkback not supported on this device" });
+        }
+        talk = await cam.talkback();
+        if (req.destroyed) {
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+          return;
+        }
+        if (talk.codec !== "aac-lc") {
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+          return json(res, 415, { error: `unsupported talkback codec: ${talk.codec ?? "unknown"}` });
+        }
+        ctx.eventLog?.(`/talkback ${sn} opened`);
+        const sink = talk.writable();
+        let closed = false;
+        let ended = false;
+        let bytes = 0;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          req.unpipe(sink);
+          ctx.eventLog?.(`/talkback ${sn} closed (${bytes}B)`);
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+        };
+        const onTalkError = (e) => {
+          ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
+          cleanup();
+          if (!res.headersSent) json(res, 502, { error: String(e?.message ?? e) });
+        };
+        talk.once("finished", () => {
+          if (!res.headersSent) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          }
+          cleanup();
+        });
+        req.on("data", (chunk) => {
+          if (!closed) {
+            if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
+            bytes += chunk.length;
+          }
+        });
+        req.on("end", () => {
+          ended = true;
+        });
+        req.on("close", () => {
+          if (!ended) cleanup();
+        });
+        req.on("error", cleanup);
+        sink.on("error", onTalkError);
+        talk.on("error", onTalkError);
+        req.pipe(sink);
+      } catch (e) {
+        if (talk) void talk.stop().catch(() => {});
+        if (lease) dropClient(sn, lease);
+        ctx.eventLog?.(`/talkback ${sn} open failed: ${e?.message ?? e}`);
+        if (!res.headersSent) json(res, isUnreachable(e) ? 504 : 500, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
     let view = 0;
     let outputResolution;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {

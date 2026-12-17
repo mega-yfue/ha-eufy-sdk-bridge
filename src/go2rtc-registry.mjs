@@ -39,7 +39,11 @@ export function createGo2rtcRegistry(ctx, request = fetch) {
     if (!running()) return;
     const devices = await ctx.deviceList();
     const desired = await configuredStreams(cfg);
-    for (const [name, sources] of cameraStreams(cfg, devices)) desired.set(name, sources);
+    // go2rtc's dynamic PUT API rejects whitespace; omit the spaced exec: backchannel source here
+    // so late talk-capable cameras still register video/audio immediately (restart adds backchannel).
+    for (const [name, sources] of cameraStreams(cfg, devices, { includeBackchannel: false })) {
+      desired.set(name, sources);
+    }
     if (!desired.size && !removed.size) return;
 
     const live = await (await api("GET")).json();
