@@ -135,6 +135,9 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
   live-media budget. The `battery` capability alone is not the answer: mains-only models (the T8410 above) still
   carry it.
 - `canTalk` (cameras/doorbells only) is `true` when the SDK exposes `camera().talkback` for the device, meaning `POST /talkback/<sn>` and the go2rtc `#backchannel=1` source are available.
+- `canCalibrate` (pan/tilt cameras only) is `true` when the SDK exposes `ptz().calibrate` for the device, meaning
+  `device.action` `calibrate` recalibrates its pan and tilt motors: the camera sweeps its range and returns. It is
+  `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
 - `canReboot` is `true` on HomeBase/station devices, which accept `device.reboot`.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 

@@ -86,6 +86,9 @@ export function createDeviceView(ctx) {
       // also marks mains-only models.
       power: isCamera ? (onBatteryPower(m.model, m.capabilities) ? "battery" : "wired") : undefined,
       canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
+      // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
+      // turns it into a Calibrate button, sent as `device.action` `calibrate`.
+      canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
       canReboot: m.codec === "station", // HomeBase-only; drives a Reboot button in HA
     };
   }
