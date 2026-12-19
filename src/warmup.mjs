@@ -19,14 +19,17 @@ const REFRESH_DELAY_MS = Number(process.env.EVENT_IMAGE_REFRESH_DELAY_MS) || 300
 
 // The HomeBase writes a new event's crop SECONDS after the motion push, and not on a fixed delay — a
 // single early query gets the previous cover ("unchanged") or a crop-less record, so "Last event"
-// advances its date but shows the previous image. So the local-cover refresh RETRIES on an escalating
-// schedule until a genuinely-new image lands (then nudges HA once and stops). ~60s of coverage total.
-const LOCAL_REFRESH_SCHEDULE = (process.env.EVENT_IMAGE_REFRESH_SCHEDULE_MS || "3000,4000,6000,10000,15000,20000")
+// advances its date but shows the previous image. So the local-cover refresh RETRIES until a
+// genuinely-new image lands (then nudges HA once and stops): every 2s from 3s to 19s after the push, where
+// the crop usually lands, then escalating to 69s. A gap of N seconds delays the image by up to N seconds.
+const LOCAL_REFRESH_SCHEDULE = (
+  process.env.EVENT_IMAGE_REFRESH_SCHEDULE_MS || "3000,2000,2000,2000,2000,2000,2000,2000,2000,5000,10000,15000,20000"
+)
   .split(",")
   .map((n) => Number(n.trim()))
   .filter((n) => Number.isFinite(n) && n > 0);
 
-// The fast schedule above (~58s) often expires BEFORE the HomeBase overwrites the rolling cover with
+// The fast schedule above (~69s) often expires BEFORE the HomeBase overwrites the rolling cover with
 // the new frame — which is exactly why the manual "Refresh Last Event" button (pressed later) works
 // when the auto-refresh didn't. So after the fast ramp, keep polling at a steady interval up to a cap,
 // so the late write is caught automatically and the button becomes unnecessary. Env-tunable.
