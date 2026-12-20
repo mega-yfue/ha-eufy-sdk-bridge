@@ -138,7 +138,8 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `canCalibrate` (pan/tilt cameras only) is `true` when the SDK exposes `ptz().calibrate` for the device, meaning
   `device.action` `calibrate` recalibrates its pan and tilt motors: the camera sweeps its range and returns. It is
   `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
-- `canReboot` is `true` on HomeBase/station devices, which accept `device.reboot`.
+- `canReboot` is `true` on HomeBase/station devices and on standalone cameras (a camera that is its own station),
+  which accept `device.reboot`. A camera attached to a HomeBase is `false`: restarting it would restart its base.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 
 #### Decoded readings (additive, schema 1)
@@ -309,8 +310,9 @@ sent; the robot's new `activity` arrives with its next state report.
 
 ### `device.reboot`
 
-Reboot a **HomeBase / station** (maps to the SDK's `reboot`). Only devices with `canReboot: true` accept
-it; the SDK throws for a non-hub serial. The hub drops offline for a minute or two, then rejoins.
+Reboot a **HomeBase / station** or a **standalone camera** (maps to the SDK's `reboot`). Only devices with
+`canReboot: true` accept it; the SDK throws for any other serial. The device drops offline for a minute or two,
+then rejoins.
 _(Requires auth.)_
 
 ```jsonc
