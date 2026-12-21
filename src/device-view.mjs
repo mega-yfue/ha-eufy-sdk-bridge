@@ -21,11 +21,11 @@ const BATTERY_CAMERA_ACTIVITY_WINDOW_MS = 6 * 60 * 60 * 1000;
  * device class, or `undefined` for a class that is never stale-offlined. `m` is the SDK's `describe()`
  * meta (`codec`, `model`, `capabilities`). Battery-vs-mains is decided exactly as the builder decides it.
  */
-function activityWindowMs(m) {
+function activityWindowMs(eufy, m) {
   if (m.codec === "station") return STATION_ACTIVITY_WINDOW_MS;
   const isCamera = m.capabilities?.includes("camera") || m.capabilities?.includes("video");
   if (isCamera)
-    return onBatteryPower(m.model, m.capabilities)
+    return onBatteryPower(eufy, m.sn, m.model, m.capabilities)
       ? BATTERY_CAMERA_ACTIVITY_WINDOW_MS
       : MAINS_CAMERA_ACTIVITY_WINDOW_MS;
   return undefined;
@@ -71,7 +71,7 @@ export function createDeviceView(ctx) {
       capabilities: m.capabilities,
       state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
-      ...liveness(m.sn, station.stationSn, activityWindowMs(m)), // availability facts a host turns into an online/offline verdict
+      ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
@@ -84,7 +84,7 @@ export function createDeviceView(ctx) {
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
-      power: isCamera ? (onBatteryPower(m.model, m.capabilities) ? "battery" : "wired") : undefined,
+      power: isCamera ? (onBatteryPower(eufy, m.sn, m.model, m.capabilities) ? "battery" : "wired") : undefined,
       canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
       // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
       // turns it into a Calibrate button, sent as `device.action` `calibrate`.

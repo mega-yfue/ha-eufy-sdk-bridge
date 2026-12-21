@@ -2,21 +2,37 @@
 // the answer: the SDK's mains-only models (the T8423 floodlight, ha-eufy-sdk-bridge#101) still resolve it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { onBatteryPower } from "../src/power.mjs";
+import { batteryWithoutTierOf, onBatteryPower } from "../src/power.mjs";
 import { createStreamIdle } from "../src/stream-idle.mjs";
 import { createState } from "../src/state.mjs";
 
 test("a battery camera is on battery power", () => {
-  assert.equal(onBatteryPower("T8170", ["camera", "battery"]), true);
+  assert.equal(onBatteryPower({}, "BATT", "T8170", ["camera", "battery"]), true);
 });
 
 test("a mains-only model is not, even when it resolves the battery capability", () => {
-  assert.equal(onBatteryPower("T8423", ["camera", "light", "battery"]), false);
+  assert.equal(onBatteryPower({}, "MAINS", "T8423", ["camera", "light", "battery"]), false);
 });
 
 test("a camera without the battery capability is not", () => {
-  assert.equal(onBatteryPower("T8410", ["camera", "ptz"]), false);
-  assert.equal(onBatteryPower(undefined, undefined), false);
+  assert.equal(onBatteryPower({}, "PT", "T8410", ["camera", "ptz"]), false);
+  assert.equal(onBatteryPower(undefined, undefined, undefined, undefined), false);
+});
+
+test("the SDK's powerTierOf decides where it has one, such as a wired E340 that resolves battery", () => {
+  const eufy = { powerTierOf: (sn) => ({ WIRED: "wired", CELL: "battery" })[sn] };
+  assert.equal(onBatteryPower(eufy, "WIRED", "T8214", ["camera", "battery", "doorbell"]), false);
+  assert.equal(onBatteryPower(eufy, "CELL", "T8214", ["camera", "battery", "doorbell"]), true);
+  // A serial the SDK's list does not hold falls back to the model and capabilities.
+  assert.equal(onBatteryPower(eufy, "UNLISTED", "T8170", ["camera", "battery"]), true);
+});
+
+test("an SDK whose cameraPowerTier takes one context reads the battery capability alone, never mains", () => {
+  const contextOnly = (ctx) => (ctx?.capabilities?.has("battery") ? "battery" : "wired");
+  assert.equal(batteryWithoutTierOf(contextOnly, "T8170", ["camera", "battery"]), true);
+  assert.equal(batteryWithoutTierOf(contextOnly, "T8410", ["camera", "ptz"]), false);
+  const twoArgs = (model, caps) => (caps.has("battery") && model !== "T8423" ? "battery" : "wired");
+  assert.equal(batteryWithoutTierOf(twoArgs, "T8423", ["camera", "battery"]), false);
 });
 
 test("the rtspStream auto-off skips a mains camera and still turns a battery one off", async () => {
@@ -54,4 +70,17 @@ test("the device summary carries each camera's power tier, and none for a non-ca
   assert.equal((await view.describeDevice("MAINS")).power, "wired");
   assert.equal((await view.describeDevice("BATT")).power, "battery");
   assert.equal((await view.describeDevice("SENSOR")).power, undefined);
+});
+
+test("the device summary takes a camera's power tier from the SDK's powerTierOf", async () => {
+  const { createDeviceView } = await import("../src/device-view.mjs");
+  const e340 = { sn: "E340", model: "T8214", capabilities: ["camera", "battery", "doorbell"] };
+  const view = createDeviceView({
+    eufy: {
+      getDevice: async () => ({ describe: () => ({ details: [], ...e340 }), getProperties: () => ({}) }),
+      powerTierOf: () => "wired",
+    },
+    state: { streaming: new Set() },
+  });
+  assert.equal((await view.describeDevice("E340")).power, "wired");
 });
