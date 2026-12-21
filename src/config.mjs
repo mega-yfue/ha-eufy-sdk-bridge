@@ -211,6 +211,9 @@ export function loadConfig(env = process.env) {
     // carry no person_id). Confirmed on HomeBase 3 (trigger_type 2=motion, 4=person); HB2's values are
     // unverified, so this is OFF by default. See bridge #35.
     personFromRecord: truthy(env.EUFY_PERSON_FROM_RECORD),
+    // The owner's Local Advanced Encryption (vault) password. Lets a v8 (`v8_eufysecurity:`) "Last event"
+    // cover be decoded with the account's vault key. Unset → v8 covers stay undecoded. Never logged.
+    vaultPassword: env.EUFY_VAULT_PASSWORD || undefined,
     // Optional Anker Solix support — a SEPARATE Anker account (its own login + device backend), enabled
     // only when both SOLIX_EMAIL and SOLIX_PASSWORD are set. Independent of the eufy client; its own
     // persisted session file. Country falls back to the eufy country.

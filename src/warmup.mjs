@@ -53,9 +53,13 @@ const FORCE_REFRESH_ANSWER_MS = Number(process.env.EVENT_IMAGE_FORCE_REFRESH_ANS
 // the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
 const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
 
+/** The leading tag of a v8 (Local Advanced Encryption) image reply. */
+const V8_TAG = "v8_eufysecurity:";
+
 export function createWarmup(ctx) {
   const { eufy, eventImageDir } = ctx;
   const { faceNames } = ctx.state;
+  let v8PasswordHinted = false;
   const storedThumbSeen = ctx.state.storedThumbSeen ?? new Map();
 
   // ── shared serialisation for every P2P DB read (they share one dbChunk/image stream per session) ──
@@ -382,11 +386,44 @@ export function createWarmup(ctx) {
     for (let i = 0; i < 40 && !images.has(filePath); i++) await sleep(200);
     session.off?.("image", onImage);
     if (!images.has(filePath) && undecoded) {
-      ctx.eventLog?.(
-        `cover reply for ${filePath.split("/").pop()} is not a JPEG after decoding (${undecoded.length}B, starts ${wrapperTag(undecoded)})`,
-      );
+      const name = filePath.split("/").pop();
+      const jpeg = await decodeV8Cover(undecoded, name);
+      if (jpeg) images.set(filePath, jpeg);
+      else
+        ctx.eventLog?.(
+          `cover reply for ${name} is not a JPEG after decoding (${undecoded.length}B, starts ${wrapperTag(undecoded)})`,
+        );
     }
     return images.get(filePath);
+  }
+
+  /**
+   * Decode a `v8_eufysecurity:` cover with the SDK's `decodeV8Image`, which uses the owner's vault password
+   * (EUFY_VAULT_PASSWORD). Returns the JPEG, or undefined when the reply is not v8, the SDK has no
+   * `decodeV8Image`, or decoding stops; the step it stopped at is logged. A missing password is logged once.
+   */
+  async function decodeV8Cover(buf, name) {
+    if (typeof eufy?.decodeV8Image !== "function") return undefined;
+    if (buf.subarray(0, V8_TAG.length).toString("latin1") !== V8_TAG) return undefined;
+    try {
+      const out = await eufy.decodeV8Image(buf);
+      if (out?.jpeg?.[0] === 0xff && out.jpeg[1] === 0xd8) return Buffer.from(out.jpeg);
+      if (out?.phase === "no-password") {
+        if (!v8PasswordHinted) {
+          v8PasswordHinted = true;
+          ctx.eventLog?.(
+            "v8 cover: set EUFY_VAULT_PASSWORD (the app's Local Advanced Encryption password) to decode it",
+          );
+        }
+      } else {
+        ctx.eventLog?.(
+          `v8 cover ${name}: not decoded, stopped at ${out?.phase ?? "unknown"}${out?.detail ? ` (${out.detail})` : ""}`,
+        );
+      }
+    } catch (e) {
+      ctx.eventLog?.(`v8 cover ${name}: decode failed: ${e?.message ?? e}`);
+    }
+    return undefined;
   }
 
   /**

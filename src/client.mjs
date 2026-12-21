@@ -40,6 +40,8 @@ export function createEufy({ cfg, DEBUG_P2P }) {
     // four events: the SDK pre-warms on no event unless the caller lists it (`undefined` is an empty
     // set there, see issue #145), so the bridge has to say which ones.
     prewarmEvents: prewarmEventsFor(cfg.prewarm),
+    // Decodes a v8 cover (see `decodeV8Cover` in warmup.mjs). An SDK without the option ignores it.
+    vaultPassword: cfg.vaultPassword,
     logger: DEBUG_P2P ? new ConsoleLogger() : undefined,
   });
   memoizeGetDevice(eufy);

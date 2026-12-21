@@ -104,3 +104,9 @@ test("STREAM_BATTERY_MAX_MS: a malformed value keeps the safety cap, 0 removes i
   assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "ten minutes" }).cfg.streamBatteryMaxMs, 600_000);
   assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "-1" }).cfg.streamBatteryMaxMs, 600_000);
 });
+
+test("EUFY_VAULT_PASSWORD is read when set and absent otherwise", () => {
+  assert.equal(loadConfig(base).cfg.vaultPassword, undefined);
+  assert.equal(loadConfig({ ...base, EUFY_VAULT_PASSWORD: "" }).cfg.vaultPassword, undefined);
+  assert.equal(loadConfig({ ...base, EUFY_VAULT_PASSWORD: "123456" }).cfg.vaultPassword, "123456");
+});
