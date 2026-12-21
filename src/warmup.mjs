@@ -56,10 +56,21 @@ const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
 /** The leading tag of a v8 (Local Advanced Encryption) image reply. */
 const V8_TAG = "v8_eufysecurity:";
 
+/** The `imageVault` status a stopped v8 decode reports, by the SDK step it stopped at; any other is "failed". */
+const VAULT_STATUS = { "no-password": "no-password", unwrap: "wrong-password", locked: "locked" };
+
 export function createWarmup(ctx) {
   const { eufy, eventImageDir } = ctx;
   const { faceNames } = ctx.state;
   let v8PasswordHinted = false;
+  const flags = ctx.state.flags ?? {};
+
+  /** Record the v8 decode status and broadcast it when it changes. */
+  function setImageVault(status) {
+    if (flags.imageVault === status) return;
+    flags.imageVault = status;
+    ctx.broadcast?.({ event: "imageVault", state: status });
+  }
   const storedThumbSeen = ctx.state.storedThumbSeen ?? new Map();
 
   // ── shared serialisation for every P2P DB read (they share one dbChunk/image stream per session) ──
@@ -407,7 +418,11 @@ export function createWarmup(ctx) {
     if (buf.subarray(0, V8_TAG.length).toString("latin1") !== V8_TAG) return undefined;
     try {
       const out = await eufy.decodeV8Image(buf);
-      if (out?.jpeg?.[0] === 0xff && out.jpeg[1] === 0xd8) return Buffer.from(out.jpeg);
+      if (out?.jpeg?.[0] === 0xff && out.jpeg[1] === 0xd8) {
+        setImageVault("ok");
+        return Buffer.from(out.jpeg);
+      }
+      if (out?.phase !== "not-v8") setImageVault(VAULT_STATUS[out?.phase] ?? "failed");
       if (out?.phase === "no-password") {
         if (!v8PasswordHinted) {
           v8PasswordHinted = true;
@@ -421,6 +436,7 @@ export function createWarmup(ctx) {
         );
       }
     } catch (e) {
+      setImageVault("failed");
       ctx.eventLog?.(`v8 cover ${name}: decode failed: ${e?.message ?? e}`);
     }
     return undefined;

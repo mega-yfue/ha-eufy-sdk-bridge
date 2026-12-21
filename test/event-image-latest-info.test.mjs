@@ -261,11 +261,13 @@ function setupV8(decodeV8Image) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "latest-info-"));
   const log = [];
   const calls = [];
+  const sent = [];
+  const flags = {};
   const warm = createWarmup({
     eventImageDir: dir,
     eventLog: (m) => log.push(m),
-    broadcast: () => {},
-    state: { faceNames: new Map() },
+    broadcast: (e) => sent.push(e),
+    state: { faceNames: new Map(), flags },
     eufy: {
       getP2pSessions: () => new Map([["HB2", station]]),
       getDevices: async () => [{ sn: "HB2", p2pDid: P2P_DID }],
@@ -275,7 +277,8 @@ function setupV8(decodeV8Image) {
       },
     },
   });
-  return { warm, log, calls, station, file: path.join(dir, "last-event-CAM1.jpg") };
+  const vault = () => sent.filter((e) => e.event === "imageVault").map((e) => e.state);
+  return { warm, log, calls, station, flags, vault, file: path.join(dir, "last-event-CAM1.jpg") };
 }
 
 test("a v8 cover the client decodes with the vault password is persisted as a JPEG", async () => {
@@ -329,4 +332,24 @@ test("a reply that is not v8 never reaches the vault decoder", async () => {
 
   assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
   assert.equal(called, 0);
+});
+
+test("the v8 decode status is kept and broadcast once per change", async () => {
+  const answers = [{ phase: "no-password" }, { phase: "no-password" }, { phase: "unwrap" }, { phase: "locked" }];
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(8)]);
+  let next = 0;
+  const { warm, flags, vault } = setupV8(async () => answers[next++] ?? { jpeg });
+
+  for (let i = 0; i < 5; i++) await run(() => warm.refreshLastEventImageFor("CAM1"));
+
+  assert.deepEqual(vault(), ["no-password", "wrong-password", "locked", "ok"]);
+  assert.equal(flags.imageVault, "ok");
+});
+
+test("a decode that stops at another step, or throws, is reported as failed", async () => {
+  for (const decode of [async () => ({ phase: "fetch", detail: "x" }), async () => Promise.reject(new Error("boom"))]) {
+    const { warm, flags } = setupV8(decode);
+    await run(() => warm.refreshLastEventImageFor("CAM1"));
+    assert.equal(flags.imageVault, "failed");
+  }
 });

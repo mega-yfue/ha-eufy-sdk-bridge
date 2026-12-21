@@ -270,6 +270,7 @@ export function createHttpHandler(ctx) {
         streamIdleMs: cfg.streamIdleMs, // 0 = idle auto-off disabled
         pushConnected: flags.pushConnected, // FCM push channel — events (motion/doorbell/…) ride this
         pushIdleSec: flags.pushConnected ? 0 : Math.round((Date.now() - flags.pushSince) / 1000),
+        imageVault: flags.imageVault, // v8 "Last event" decode status; absent until a v8 cover is met
       });
     }
     // The landing page the add-on's ingress "Open Web UI" / sidebar panel opens. The bridge has no
