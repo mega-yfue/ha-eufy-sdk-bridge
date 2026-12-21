@@ -73,7 +73,7 @@ export function createStreamIdle(ctx) {
     }
     for (const d of devices) {
       const sn = d.sn;
-      if (!onBatteryPower(d.model, d.capabilities)) continue; // battery cameras only
+      if (!onBatteryPower(eufy, sn, d.model, d.capabilities)) continue; // battery cameras only
       if (d.state?.rtspStream !== true) continue; // only if currently publishing
       if (activeStreams.has(sn)) {
         rtspLastActive.set(sn, now);

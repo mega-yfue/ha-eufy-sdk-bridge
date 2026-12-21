@@ -458,7 +458,7 @@ export function createHttpHandler(ctx) {
         // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
         // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.
         const desc = device.describe?.();
-        const onBattery = onBatteryPower(desc?.model, desc?.capabilities);
+        const onBattery = onBatteryPower(eufy, sn, desc?.model, desc?.capabilities);
         let wantLive = cfg.snapshotLive === "auto" ? !onBattery : cfg.snapshotLive;
         switch (snapshotMode) {
           case "live":
@@ -727,7 +727,7 @@ export function createHttpHandler(ctx) {
           // keep streaming, so a continuous consumer (an NVR, say) must not lose it. Unknown → battery.
           // Only a battery stream has a budget to extend, so only it asks to hear about one.
           const desc = dev.describe?.();
-          const battery = desc ? onBatteryPower(desc.model, desc.capabilities) : true;
+          const battery = desc ? onBatteryPower(client, sn, desc.model, desc.capabilities) : true;
           const cam = dev.camera?.();
           // View 0 through live() — the path a battery camera takes, because of the budget notice — hears
           // the consumer's first audio frame and keeps its ADTS format. aac-lc `data` is already one ADTS
