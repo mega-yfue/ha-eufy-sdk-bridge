@@ -36,7 +36,7 @@ sources, while a confirmed SDK `deviceRemoved` event retires that camera and its
 
 `restreamAudio`, on the camera and on each view, is true only when that view's RTSP restream carries
 live audio and will answer RTSP DESCRIBE immediately: `STREAM_INSTANT_START` is on, the video primer
-applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in), and a saved audio format
+applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in for a model with a known codec), and a saved audio format
 lets `/audio` answer at once. The bridge learns that format from `/audio` and from the first audio frame
 of a primary `/stream` opened through the SDK `live()` consumer, which is how a battery camera is watched.
 It is false otherwise, including before any live audio has been heard and on every secondary view. There

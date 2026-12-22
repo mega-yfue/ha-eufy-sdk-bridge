@@ -16,12 +16,12 @@ const FORMAT = { mpeg2: 0, profile: 1, rateIndex: 8, channels: 2 };
 // Annex-B access unit whose first NALU is an H.264 SPS, so loadPrimer accepts it.
 const KEYFRAME = Buffer.from([0x00, 0x00, 0x01, 0x67, 0x42, 0x00]);
 
-function cameraDevice(sn, { views = [0] } = {}) {
+function cameraDevice(sn, { views = [0], model = "T8170" } = {}) {
   return {
     describe: () => ({
       sn,
       name: sn,
-      model: "T8170",
+      model,
       modelName: "SoloCam S340",
       codec: "camera",
       capabilities: ["camera", "video", "battery", "audio"],
@@ -146,6 +146,20 @@ test("restreamAudio stays false when instant start has no picture to send yet", 
     await fs.promises.writeFile(lastLiveKeyframeFile(dir, "CAM1"), KEYFRAME);
     const on = await viewOf(dir, cameraDevice("CAM1"), { streamPlaceholder: false }).describeDevice("CAM1");
     assert.equal(on.restreamAudio, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("restreamAudio stays false for a never-watched model with no known codec, which gets no stand-in", async () => {
+  const dir = tmpDir();
+  try {
+    await saveAudioFormat(dir, "CAM1", FORMAT);
+    const unknown = await viewOf(dir, cameraDevice("CAM1", { model: "T8999" })).describeDevice("CAM1");
+    assert.equal(unknown.restreamAudio, false);
+    await fs.promises.writeFile(lastLiveKeyframeFile(dir, "CAM1"), KEYFRAME);
+    const kept = await viewOf(dir, cameraDevice("CAM1", { model: "T8999" })).describeDevice("CAM1");
+    assert.equal(kept.restreamAudio, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

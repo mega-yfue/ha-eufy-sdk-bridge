@@ -4,11 +4,12 @@
 // - A consumer's RTSP client (Home Assistant's go2rtc) waits a fixed 5 s for the DESCRIBE reply, which go2rtc
 //   here can give only once its ffmpeg has seen the first frames. A battery camera needs longer than that to
 //   wake, so the response must start with the kept keyframe and keep repeating it until the live feed arrives.
-// - Without a kept keyframe (never watched) or with the feature off, /stream behaves as before.
+// - Without a kept keyframe (never watched), a camera whose model's codec is known starts with a stand-in
+//   picture in that codec; any other camera, or the feature off, behaves as before.
 // - A primed response cannot turn into a 502 any more: a final failure aborts it, and still arms the backoff.
 // - A failed first open usually woke the camera, so one more attempt on a fresh session follows at once; a
 //   primed request goes on retrying for the open budget (a 4G camera can need over a minute).
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -20,7 +21,7 @@ import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
 import { createLiveStillTap, lastLiveKeyframeFile } from "../src/live-still.mjs";
 import { loadPrimer } from "../src/stream-primer.mjs";
-import { PLACEHOLDER_KEYFRAME } from "../src/stream-placeholder.mjs";
+import { PLACEHOLDER_KEYFRAME, PLACEHOLDER_KEYFRAME_HEVC } from "../src/stream-placeholder.mjs";
 import { streamClientOptions } from "../streams.mjs";
 
 process.env.BRIDGE_STREAM_CONSUMER_LOG_MS = "0"; // no real HTTP at :1984 from the consumer probe
@@ -41,9 +42,10 @@ async function until(cond, what) {
 
 /**
  * A bridge HTTP server over fake cameras. Each open takes the next entry of `t.plan` ("fail" or "feed";
- * default "feed") and waits on `t.gate` when set. `env` extends the bridge environment.
+ * default "feed") and waits on `t.gate` when set. `env` extends the bridge environment. `model` is the
+ * camera's T-code as the control client reports it (none: no control client).
  */
-async function setup({ env = {}, keyframe = true } = {}) {
+async function setup({ env = {}, keyframe = true, model } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instant-start-"));
   if (keyframe) fs.writeFileSync(lastLiveKeyframeFile(dir, "CAM1"), KEYFRAME);
   const config = loadConfig({
@@ -61,6 +63,7 @@ async function setup({ env = {}, keyframe = true } = {}) {
     ...config,
     state,
     eventImageDir: dir,
+    ...(model ? { eufy: { getDevice: async () => ({ describe: () => ({ sn: "CAM1", model }) }) } } : {}),
     eventLog: (line) => void t.log.push(line),
     broadcast: () => {},
     noteStreamOpened: () => {},
@@ -378,9 +381,9 @@ const HEVC_KEYFRAME = Buffer.from([
   0, 0, 0, 1, 0x40, 0x01, 0x0c, 0, 0, 0, 1, 0x42, 0x01, 0x01, 0, 0, 0, 1, 0x26, 0x01, 0xaf,
 ]);
 
-test("a camera never watched here starts with the stand-in picture", async () => {
+test("a known H.264 model never watched here starts with the H.264 stand-in picture", async () => {
   // Without it, the first live view of a camera times out in the consumer's 5 s DESCRIBE wait.
-  const t = await setup({ keyframe: false, env: { STREAM_PLACEHOLDER: "1" } });
+  const t = await setup({ keyframe: false, model: "T8410", env: { STREAM_PLACEHOLDER: "1" } });
   try {
     let release;
     t.gate = new Promise((r) => (release = r));
@@ -397,7 +400,7 @@ test("a camera never watched here starts with the stand-in picture", async () =>
     assert.equal(out.ended, true);
     assert.equal(out.bytes().subarray(-4).toString(), "live");
     assert.ok(
-      t.log.some((l) => l.includes("stand-in picture")),
+      t.log.some((l) => l.includes("stand-in picture") && l.includes("h264")),
       "logged",
     );
   } finally {
@@ -405,8 +408,65 @@ test("a camera never watched here starts with the stand-in picture", async () =>
   }
 });
 
+test("a known H.265 model starts with the H.265 stand-in, and its live video follows in the same response", async () => {
+  const t = await setup({ keyframe: false, model: "T8170", env: { STREAM_PLACEHOLDER: "1" } });
+  try {
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t);
+    await until(() => p.bytes().length >= PLACEHOLDER_KEYFRAME_HEVC.length, "the H.265 stand-in sent");
+    assert.ok(p.bytes().subarray(0, PLACEHOLDER_KEYFRAME_HEVC.length).equals(PLACEHOLDER_KEYFRAME_HEVC));
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(HEVC_KEYFRAME);
+    const out = await p.done;
+    assert.equal(out.ended, true, "not cut");
+    assert.ok(out.bytes().subarray(-HEVC_KEYFRAME.length).equals(HEVC_KEYFRAME));
+    assert.ok(
+      t.log.some((l) => l.includes("stand-in picture") && l.includes("hevc")),
+      "logged",
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+for (const [what, model] of [
+  ["a model with no known codec", "T8999"],
+  ["a camera whose model cannot be read", undefined],
+]) {
+  test(`${what} gets no stand-in, and its H.265 video flows without being cut`, async () => {
+    // go2rtc does not move a consumer that fixed its codec on an H.264 stand-in to an H.265 track, so a
+    // camera whose codec is not known waits for its live video, as before the stand-in existed.
+    const t = await setup({ keyframe: false, model, env: { STREAM_PLACEHOLDER: "1" } });
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      let release;
+      t.gate = new Promise((r) => (release = r));
+      const p = pull(t);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(p.status, undefined, "nothing answered before the live video");
+      release();
+      await until(() => t.feeds.length === 1, "live feed opened");
+      t.feeds[0].write(HEVC_KEYFRAME);
+      await until(() => p.bytes().length >= HEVC_KEYFRAME.length, "live video reached the consumer");
+      assert.ok(p.bytes().subarray(0, HEVC_KEYFRAME.length).equals(HEVC_KEYFRAME), "live video first");
+      t.feeds[0].end(Buffer.from("more"));
+      const out = await p.done;
+      assert.equal(out.ended, true, "not cut");
+      assert.equal(out.bytes().subarray(-4).toString(), "more");
+      assert.ok(!t.log.some((l) => l.includes("stand-in")), "no stand-in logged");
+      assert.equal(warn.mock.callCount(), 0, "no codec-switch warning");
+      assert.deepEqual(t.failures, [], "not a failure");
+    } finally {
+      warn.mock.restore();
+      await t.close();
+    }
+  });
+}
+
 test("a kept keyframe wins over the stand-in", async () => {
-  const t = await setup({ env: { STREAM_PLACEHOLDER: "1" } });
+  const t = await setup({ model: "T8410", env: { STREAM_PLACEHOLDER: "1" } });
   try {
     const p = pull(t);
     await until(() => leadingKeyframes(p.bytes()) >= 1, "the kept keyframe first");
@@ -418,9 +478,11 @@ test("a kept keyframe wins over the stand-in", async () => {
   }
 });
 
-test("an H.265 camera behind the H.264 stand-in keeps its keyframe and makes the consumer reconnect", async () => {
-  // The consumer's ffmpeg fixed its codec on the stand-in, so H.265 cannot follow in the same response.
-  const t = await setup({ keyframe: false, env: { STREAM_PLACEHOLDER: "1" } });
+test("live video in another codec than the stand-in's still ends the response, with a warning", async () => {
+  // A model listed under the wrong codec: the consumer fixed its codec on the stand-in, so the live video
+  // cannot follow in this response. The keyframe is kept so the next request is primed with the right codec.
+  const t = await setup({ keyframe: false, model: "T8410", env: { STREAM_PLACEHOLDER: "1" } });
+  const warn = mock.method(console, "warn", () => {});
   try {
     const p = pull(t);
     await until(() => t.feeds.length === 1, "live feed opened");
@@ -431,7 +493,10 @@ test("an H.265 camera behind the H.264 stand-in keeps its keyframe and makes the
     const primer = await loadPrimer(t.dir, "CAM1");
     assert.equal(primer?.codec, "hevc", "the reconnect will be primed with H.265");
     assert.deepEqual(t.failures, [], "not a failure");
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0].arguments[0]), /live video is hevc, not the stand-in's h264; model T8410/);
   } finally {
+    warn.mock.restore();
     await t.close();
   }
 });

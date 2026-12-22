@@ -9,15 +9,12 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parse, stringify } from "yaml";
+import { modelVideoCodec } from "./src/camera-codecs.mjs";
 
 // A device that carries live video: a describeDevice() summary with a `stream` path (capabilities
 // include camera/video). This matches what HA turns into a camera entity — using deviceClass here
 // would miss a camera the SDK downgrades to "other" for sitting behind a HomeBase (not direct P2P).
 const isCamera = (d) => Boolean(d.stream);
-
-// Models whose raw feed codec is known, so ffmpeg is told the format instead of probing for it.
-const H264_MODELS = ["T8400", "T8410"];
-const HEVC_MODELS = ["T8170"]; // SoloCam S340 (verified HEVC Annex-B)
 
 /**
  * Whether a generated go2rtc source includes this view's live audio (the `/audio` URL and the Opus
@@ -57,11 +54,9 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
     // This battery model supplies raw H.265 (HEVC); declaring it skips ffmpeg's format probe, which on a
     // cold battery camera cost ~3 s before the first frame (measured on a T8170: 9.6-10.2 s -> 6.3-7.3 s).
     // Use a named template: inline {input} is interpreted as a go2rtc source replacement.
-    const input = H264_MODELS.includes(d.model)
-      ? "#input=eufy_h264"
-      : HEVC_MODELS.includes(d.model)
-        ? "#input=eufy_hevc"
-        : "";
+    // Models whose raw feed codec is known (src/camera-codecs.mjs) tell ffmpeg the format instead of probing.
+    const codec = modelVideoCodec(d.model);
+    const input = codec === "h264" ? "#input=eufy_h264" : codec === "hevc" ? "#input=eufy_hevc" : "";
     // TRANSCODE_H264 names the physical camera, so every optical view it advertises is converted alike.
     const video = videoParams(cfg, d.sn);
     for (const view of (d.views ?? [{ id: d.sn, stream: d.stream }]).flatMap((view) => [
