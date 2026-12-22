@@ -293,6 +293,13 @@ its own `test`). A device that has them lists `"siren"` among its `devices.list`
 duration is validated by the SDK, which rejects anything that is not a positive whole number of
 seconds.
 
+The bridge keeps this `trigger(seconds)` / `stop()` form on eufy-sdk 0.7.0, whose `trigger` takes the
+live view's alarm types (0 sound, 1 light, 2 sound and light, 3 HomeBase sound) and whose alarm stops
+itself after the device's 30 s time-out. There a number is sent as the device's sound type (3 on a
+HomeBase that lists it, else 0, else 2, else 3); a duration under 30 s is ended by a `stop` after that
+many seconds, and a longer one still ends at 30 s. `stop` with no args stops that same type. An array
+in `args` (`"args": [[1]]`) is the 0.7.0 form and is passed through as the types.
+
 A RoboVac whose `capabilities` include `vacuum_clean` takes the job verbs `startCleaning`,
 `pauseCleaning`, `resumeCleaning` and `returnToDock`, all no-arg. With `locate` it also
 takes `locate`, the find-robot beep: no args sounds it, `[false]` cancels one in progress. That is the
