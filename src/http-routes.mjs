@@ -8,7 +8,8 @@ import { streamClientFor, dropStreamClient, isSupersededStreamClient } from "../
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "./live-still.mjs";
 import { liveFeedOpener } from "./live-feed.mjs";
 import { loadPrimer, startPrimer } from "./stream-primer.mjs";
-import { PLACEHOLDER_CODEC, PLACEHOLDER_KEYFRAME } from "./stream-placeholder.mjs";
+import { placeholderFor } from "./stream-placeholder.mjs";
+import { modelVideoCodec } from "./camera-codecs.mjs";
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "./live-audio.mjs";
 import {
   loadAudioFormat,
@@ -137,6 +138,23 @@ export function createHttpHandler(ctx) {
   const dropDedicatedClient = ctx.dropStreamClient ?? dropStreamClient;
   const controlLeases = new WeakSet();
   const isOwnStation = (sn) => Boolean(eufy && sn && eufy.deviceState?.(sn)?.stationSn === sn);
+  // The device's model T-code from the control client's device model, or undefined. getDevice is memoized
+  // (client.mjs) and filled at boot; an uncached one takes 1-2 s, so the wait is capped at `waitMs` to keep
+  // /stream's first answer inside the consumer's 5 s DESCRIBE wait. Past the cap the model counts as unknown.
+  const deviceModel = async (sn, waitMs = 1000) => {
+    let timer;
+    try {
+      const device = await Promise.race([
+        eufy?.getDevice(sn),
+        new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
+      ]);
+      return device?.describe?.()?.model || undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const openStreamClient = (sn, c) => {
     if (!isOwnStation(sn)) return dedicatedStreamClient(sn, c);
     const lease = Promise.resolve(eufy);
@@ -664,14 +682,18 @@ export function createHttpHandler(ctx) {
       res.once("close", onGone);
       // Instant start: answer now with the last live keyframe, repeated until the live feed takes over, so
       // the consumer's RTSP DESCRIBE does not time out while the camera wakes (see stream-primer.mjs).
-      // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead. Only
-      // where live keyframes are kept — an H.265 camera recovers from the H.264 stand-in through that file.
+      // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead, in the
+      // codec its model is listed with (camera-codecs.mjs). A model not listed there gets no stand-in and waits
+      // for its live video: go2rtc does not move a consumer that fixed its codec on the stand-in to a live
+      // track in another codec. Only where live keyframes are kept, so the next start has the real picture.
       // Only the primary view: whether a secondary one exists is known once the camera answers, and that
       // answer must stay a 404 rather than a primed response.
       const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
       let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
-      if (!primer && instant && cfg.streamPlaceholder && eventImageDir)
-        primer = { au: PLACEHOLDER_KEYFRAME, codec: PLACEHOLDER_CODEC, placeholder: true };
+      if (!primer && instant && cfg.streamPlaceholder && eventImageDir) {
+        const stand = placeholderFor(modelVideoCodec(await deviceModel(sn)));
+        if (stand) primer = { ...stand, placeholder: true };
+      }
       let stopPrimer;
       if (primer && !gone) {
         res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-cache" });
@@ -773,15 +795,17 @@ export function createHttpHandler(ctx) {
             feed.destroy(); // detaches from the shared live source, so it can stop
             return;
           }
-          // The stand-in picture is H.264, and the consumer's ffmpeg fixed its codec on it: an H.265 camera
-          // cannot follow in this response. Keep its keyframe and end the response; go2rtc reconnects at once,
-          // is primed with the right codec, and joins the still-warm stream (the source lingers a few seconds).
+          // The consumer's ffmpeg fixed its codec on the stand-in, so live video in another codec cannot follow
+          // in this response. That happens only when camera-codecs.mjs lists the model under the wrong codec.
+          // Keep the live keyframe and end the response, so the next request is primed with the right codec.
+          // go2rtc 1.9.9 re-attaches an existing consumer only to a track of the same codec, so a viewer that
+          // negotiated the stand-in's codec (WebRTC) can stay connected with no picture until it reconnects.
           const liveCodec = keyframeCodec(first);
-          if (primer?.placeholder && liveCodec && liveCodec !== PLACEHOLDER_CODEC) {
+          if (primer?.placeholder && liveCodec && liveCodec !== primer.codec) {
             if (eventImageDir)
               await fs.promises.writeFile(lastLiveKeyframeFile(eventImageDir, source.id), first).catch(() => {});
-            ctx.eventLog?.(
-              `/stream ${sn} → live video is ${liveCodec}, not the stand-in's ${PLACEHOLDER_CODEC} — reconnecting with it`,
+            console.warn(
+              `[bridge] /stream ${sn} → live video is ${liveCodec}, not the stand-in's ${primer.codec}; model ${await deviceModel(sn)} is listed under the wrong codec in camera-codecs.mjs — ending the response so the consumer reconnects`,
             );
             feed.destroy();
             res.destroy();

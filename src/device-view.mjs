@@ -57,7 +57,7 @@ export function createDeviceView(ctx) {
           cameraViews(dev.camera?.()).map(async (view) => ({
             ...cameraViewOutputs(m.sn, view, dev.camera?.()),
             lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
-            restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view),
+            restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view, m.model),
           })),
         )
       : undefined;
@@ -78,7 +78,7 @@ export function createDeviceView(ctx) {
       // Same answer as view 0. A summary whose inventory omits the primary optic still
       // reports that optic: it is the feed the device-level `stream` names.
       restreamAudio: isCamera
-        ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0)))
+        ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0, m.model)))
         : undefined,
       views,
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?

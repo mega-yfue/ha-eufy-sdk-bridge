@@ -626,7 +626,8 @@ carries the camera's live audio and will answer RTSP `DESCRIBE` immediately. All
   writes that source; there is no environment variable that removes it.
 - `STREAM_INSTANT_START` is on, and the video primer applies to that view. Primers run for the primary
   view only. The video side can answer at once when a keyframe is kept, or when `STREAM_PLACEHOLDER`
-  is on and the data directory can serve the stand-in picture. A secondary `?view=` is never primed.
+  is on, the data directory can serve the stand-in picture, and the camera's model has a known codec
+  (`src/camera-codecs.mjs`). A secondary `?view=` is never primed.
 - `/audio` answers at once. It does that once a primeable ADTS format has been saved for the source
   (`last-audio-<id>.json`, the camera serial for view 0). The bridge writes that file from `/audio` and
   from the first AAC-LC frame on a view-0 `/stream` opened through `live()` — the path a battery camera
