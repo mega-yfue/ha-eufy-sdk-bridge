@@ -185,6 +185,23 @@ The same shape as one `devices.list` entry, for a single device (identity + capa
 { "id": 5, "ok": true, "device": { "sn": "…", "name": "…", "codec": "camera", "capabilities": ["…"], "state": { "battery": 74, … }, "stream": "/stream/…" } }
 ```
 
+### `device.personHistory`
+
+Set `EUFY_NVR_PERSON_HISTORY=1` to allow a read-only query of person recordings for a T8E00 or T8P00
+on a T8N00. This requires an SDK with RTC station table support. Push notifications may stay off.
+The option defaults to off. Enable it only on a trusted network where every bridge client may read
+recognized names.
+
+```json
+{ "id": 51, "cmd": "device.personHistory", "sn": "EXAMPLE-CAM-0001" }
+```
+
+Only the requesting client receives `records`. Each entry includes a string `recordId` and the station's
+`startTime` and `timeZone` when available. The optional `personName` requires an unambiguous match
+between the recording, its camera's detection metadata and a named station profile. Missing or
+ambiguous matches leave the name unset. The query reads historical data and emits no live events.
+Never use these records to authorize entry.
+
 ### `device.properties`
 
 The device's **property manifest** — one entry per property, with enough metadata for a frontend to
