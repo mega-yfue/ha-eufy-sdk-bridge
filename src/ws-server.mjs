@@ -8,6 +8,7 @@ import { SOLIX_CONTROLS, SOLIX_DISABLED } from "./solix.mjs";
 import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, validView } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
+import { createSirenActions } from "./siren-action.mjs";
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
@@ -58,6 +59,7 @@ export async function loggedAuthStep(step, run, log = console) {
 
 export function createWsServer(ctx, httpServer) {
   const { cfg, eufy, SCHEMA_VERSION, DEBUG, dbg } = ctx;
+  const sirenActions = createSirenActions();
   const { flags, clients } = ctx.state;
 
   const send = (ws, obj) => {
@@ -226,11 +228,12 @@ export function createWsServer(ctx, httpServer) {
           const dev = await eufy.getDevice(msg.sn);
           // Capability surfaces that expose actions. Add more accessors here as needed.
           const ptz = dev.ptz?.();
+          const siren = dev.siren?.();
           const surfaces = [
             dev.smartLight?.(),
             dev.camera?.(),
             dev.lock?.(),
-            dev.siren?.(),
+            siren,
             ptz,
             dev.smartDrop?.(),
             // RoboVac: startCleaning / pauseCleaning / resumeCleaning / returnToDock, and
@@ -262,7 +265,11 @@ export function createWsServer(ctx, httpServer) {
           const t0 = Date.now();
           dbg(`device.action → ${action} sn=${msg.sn} args=${JSON.stringify(args)}${via}`);
           try {
-            const result = await target[leaf](...args);
+            // The siren's `trigger`/`stop` keep the SDK 0.6.0 form on 0.7.0 too (siren-action.mjs).
+            const result =
+              target === siren && path.length === 0
+                ? await sirenActions.invoke(msg.sn, siren, dev.describe?.(), leaf, args)
+                : await target[leaf](...args);
             dbg(`device.action OK ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}`);
             return reply({ result: result ?? null });
           } catch (e) {
