@@ -195,6 +195,22 @@ test("device view: describe shape + camera vs sensor", async () => {
   httpServer.close();
 });
 
+test("device view: canReboot on a standalone camera, not on one behind a HomeBase", async () => {
+  const { ctx, httpServer } = buildCtx();
+  const camera = (sn, stationSn) => ({
+    stationSn,
+    describe: () => ({ sn, name: sn, model: "T8W11C", modelName: "Indoor", codec: "camera", capabilities: ["camera"] }),
+    getProperties: () => ({}),
+  });
+  const extra = { SOLO1: camera("SOLO1", "SOLO1"), BEHIND1: camera("BEHIND1", "HB1") };
+  const getDevice = ctx.eufy.getDevice.bind(ctx.eufy);
+  ctx.eufy.getDevice = async (sn) => extra[sn] ?? getDevice(sn);
+  assert.equal((await ctx.describeDevice("SOLO1")).canReboot, true); // its own station: reboot() restarts it
+  assert.equal((await ctx.describeDevice("BEHIND1")).canReboot, false); // would restart HomeBase HB1
+  assert.equal((await ctx.describeDevice("SENSOR1")).canReboot, false); // not a camera
+  httpServer.close();
+});
+
 test("auth state machine: pending → ok → reauth", () => {
   const { ctx, state } = buildCtx();
   assert.deepEqual(ctx.authStatus(), { state: "pending" });

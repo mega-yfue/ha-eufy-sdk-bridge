@@ -267,7 +267,8 @@ export function createWsServer(ctx, httpServer) {
           }
         }
         case "device.reboot": {
-          // HomeBase-only; SDK throws for a non-hub serial. The hub drops offline for a minute or two.
+          // A HomeBase or a standalone camera (canReboot); the SDK throws for any other serial. The device
+          // drops offline for a minute or two.
           await eufy.reboot(msg.sn);
           return reply({});
         }
