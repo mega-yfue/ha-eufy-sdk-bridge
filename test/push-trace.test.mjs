@@ -19,10 +19,22 @@ test("the values are never printed", () => {
     eventName: "face",
     payload: { f: "Synthetic Person", pic_url: "https://example.invalid/x.jpg" },
   });
-  assert.equal(line, "push raw: eventType=3102 (face) sn=? fields=[f,pic_url]");
+  assert.equal(line, "push raw: eventType=3102 (face) sn=? fields=[f,pic_url] pic_url=present");
   assert.ok(!line.includes("Synthetic Person") && !line.includes("example.invalid"));
 });
 
 test("a push without a payload still gives a line", () => {
   assert.equal(pushFieldSummary({}), "push raw: eventType=? sn=? fields=[]");
+});
+
+test("an empty pic_url and the notification style are named", () => {
+  assert.equal(
+    pushFieldSummary({ eventType: 3101, payload: { pic_url: "", notification_style: 1 } }),
+    "push raw: eventType=3101 sn=? fields=[notification_style,pic_url] pic_url=empty notification_style=1",
+  );
+});
+
+test("a notification style that is not a number is not printed", () => {
+  const line = pushFieldSummary({ eventType: 3101, payload: { notification_style: "Synthetic Person" } });
+  assert.equal(line, "push raw: eventType=3101 sn=? fields=[notification_style] notification_style=?");
 });

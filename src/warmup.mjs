@@ -52,6 +52,12 @@ const FORCE_REFRESH_ANSWER_MS = Number(process.env.EVENT_IMAGE_FORCE_REFRESH_ANS
 // that still reports itself connected, has its P2P session reopened; if it stays silent for as many again,
 // the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
 const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
+// A station that has never answered the direct read and leaves DIRECT_READ_MAX_UNANSWERED of them in a row
+// unanswered (a HomeBase 2 answers none) is asked latest-info without the direct read first, which saves the
+// ~14 s each unanswered read waits. The direct read is sent to it again once every DIRECT_READ_RETRY_MS, and
+// a station that answers it is read the direct way from then on. Env-tunable.
+const DIRECT_READ_MAX_UNANSWERED = 2;
+const DIRECT_READ_RETRY_MS = Number(process.env.EVENT_IMAGE_DIRECT_READ_RETRY_MS) || 10 * 60_000;
 
 export function createWarmup(ctx) {
   const { eufy, eventImageDir } = ctx;
@@ -163,6 +169,17 @@ export function createWarmup(ctx) {
   // sends nothing back to 10000 on either channel) falls back to the latest-info query, as does one that
   // answers with zero rows, so a station whose direct read merely dropped once never swaps to the older form.
   const directReadAnswered = new Set();
+  // Per station that has never answered the direct read: how many in a row went unanswered on a connected
+  // session, and when the last one was sent.
+  const directReadUnanswered = new Map();
+  const directReadAskedAt = new Map();
+
+  /** Whether the direct read is skipped for this station now (see DIRECT_READ_MAX_UNANSWERED). */
+  function directReadSkipped(stationSn) {
+    if (!stationSn || directReadAnswered.has(stationSn)) return false;
+    if ((directReadUnanswered.get(stationSn) ?? 0) < DIRECT_READ_MAX_UNANSWERED) return false;
+    return Date.now() - (directReadAskedAt.get(stationSn) ?? 0) < DIRECT_READ_RETRY_MS;
+  }
   // Per device, the latest-info crop path last seen, and per station, how many latest-info queries in a
   // row went unanswered. One that has answered keeps being asked: a T8200 can miss three in a row and
   // answer the next. One that has not is asked at most every LATEST_INFO_RETRY_MS after three misses, never
@@ -203,7 +220,9 @@ export function createWarmup(ctx) {
    * image is fetched (so a failed fetch is retried); the first one is taken only when no image is on disk
    * yet. A path that never changes is therefore never persisted over a
    * newer image. Each entry is logged with its `event_count`, so a log shows whether the path advances.
-   * Answers the records taken, or `undefined` when the station sent no reply. Caller must hold the DB lock.
+   * Answers `{ taken, notTaken }`, where `taken` holds the records taken and `notTaken` maps each listed
+   * device whose crop was not taken to why ("unchanged", "first seen"), or `undefined` when the station sent
+   * no reply. Caller must hold the DB lock.
    */
   async function queryLatestInfoCovers(session, accountId, stationSn) {
     let chunk = "";
@@ -227,6 +246,7 @@ export function createWarmup(ctx) {
     latestInfoSilent.delete(stationSn);
     latestInfoAnswered.add(stationSn);
     const taken = [];
+    const notTaken = new Map();
     for (const rec of entries) {
       const dsn = rec?.device_sn;
       const p = cropPathOf(rec);
@@ -239,8 +259,9 @@ export function createWarmup(ctx) {
           `(${prev === undefined ? "first seen" : p === prev ? "unchanged" : "advanced"}${take ? ", taken" : ""})`,
       );
       if (take) taken.push({ ...rec, viaLatestInfo: true });
+      else notTaken.set(dsn, prev === undefined ? "first seen" : "unchanged");
     }
-    return taken;
+    return { taken, notTaken };
   }
 
   /** Mark a latest-info crop as seen once its image has been fetched. */
@@ -265,9 +286,14 @@ export function createWarmup(ctx) {
    * Sent twice (the first can be dropped during handshake). Caller must hold the DB lock.
    *
    * `answered` says whether the station replied at all (to the direct read, or to latest-info), so a caller
-   * can tell a station that has no record for a device from one that said nothing.
+   * can tell a station that has no record for a device from one that said nothing. `notTaken` maps a device
+   * latest-info listed without a crop taken to why (see {@link queryLatestInfoCovers}).
+   *
+   * A station that has never answered the direct read and left the last DIRECT_READ_MAX_UNANSWERED unanswered
+   * is not sent it (see {@link directReadSkipped}), only latest-info.
    */
   async function queryStationCovers(session, accountId, stationSn) {
+    if (directReadSkipped(stationSn)) return coversFromLatestInfo(session, accountId, stationSn);
     let chunk = "";
     const onChunk = ({ text }) => (chunk += text);
     session.on("dbChunk", onChunk);
@@ -306,13 +332,28 @@ export function createWarmup(ctx) {
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
     let received = `raw ${chunk.length}B received`;
     let answered = chunk.length > 0;
+    let notTaken;
     const answeredBefore = directReadAnswered.has(stationSn);
-    if (chunk.length) directReadAnswered.add(stationSn);
+    if (chunk.length) {
+      directReadAnswered.add(stationSn);
+      directReadUnanswered.delete(stationSn);
+      directReadAskedAt.delete(stationSn);
+    } else if (stationSn && !answeredBefore && session.isConnected) {
+      const unanswered = (directReadUnanswered.get(stationSn) ?? 0) + 1;
+      directReadUnanswered.set(stationSn, unanswered);
+      directReadAskedAt.set(stationSn, Date.now());
+      if (unanswered === DIRECT_READ_MAX_UNANSWERED) {
+        ctx.eventLog?.(
+          `history query: ${stationSn} left ${unanswered} direct reads in a row unanswered; asking it latest-info ` +
+            `only, and the direct read again every ${Math.round(DIRECT_READ_RETRY_MS / 60_000)} min`,
+        );
+      }
+    }
     // A HomeBase 3 answers the direct read with today's rows only, so a day without events reads as zero rows.
     const answeredEmpty = !records.length && firstJsonObject(chunk)?.mIntRet === 0;
     if ((answeredEmpty || !directReadAnswered.has(stationSn)) && latestInfoDue(stationSn)) {
       const latest = await queryLatestInfoCovers(session, accountId, stationSn);
-      if (latest) [records, received, answered] = [latest, undefined, true];
+      if (latest) [records, received, answered, notTaken] = [latest.taken, undefined, true, latest.notTaken];
       else received += "; latest-info unanswered too";
     }
     if (!records.length && received) {
@@ -328,10 +369,31 @@ export function createWarmup(ctx) {
     if (chunk.length || (session.isConnected && !ctx.state.streaming?.size)) {
       await silenceGuard.noteRead(stationSn, { answered: chunk.length > 0, answeredBefore });
     }
-    // Keep the newest record per device (max start_time), then take its crop path. Ties (or a firmware
-    // that omits start_time) fall back to last-wins, matching the old behaviour for that degenerate case.
-    // Also track, per device, how many records mention it and the newest ts seen even when it has no crop
-    // — so a stale/"unchanged" cover can be told apart from a newer record we skipped for lacking a crop.
+    return { ...coversOf(records), answered, notTaken };
+  }
+
+  /** {@link queryStationCovers} for a station whose direct read is skipped: latest-info alone, when due. */
+  async function coversFromLatestInfo(session, accountId, stationSn) {
+    const due = latestInfoDue(stationSn);
+    const latest = due ? await queryLatestInfoCovers(session, accountId, stationSn) : undefined;
+    if (!latest) {
+      ctx.eventLog?.(
+        `history query: no records parsed (direct read skipped; latest-info ${due ? "unanswered" : "not due"}) ` +
+          `from ${stationSn}`,
+      );
+    }
+    return { ...coversOf(latest?.taken ?? []), answered: Boolean(latest), notTaken: latest?.notTaken };
+  }
+
+  /**
+   * The newest cover per device in `records`, as `{ covers, recordCount, seen }`.
+   *
+   * Keep the newest record per device (max start_time), then take its crop path. Ties (or a firmware
+   * that omits start_time) fall back to last-wins, matching the old behaviour for that degenerate case.
+   * Also track, per device, how many records mention it and the newest ts seen even when it has no crop
+   * — so a stale/"unchanged" cover can be told apart from a newer record we skipped for lacking a crop.
+   */
+  function coversOf(records) {
     const newest = new Map(); // device_sn -> { ts, path }
     const seen = new Map(); // device_sn -> { count, maxTs, maxTsHasCrop }
     for (const rec of records) {
@@ -354,7 +416,7 @@ export function createWarmup(ctx) {
       const cur = newest.get(dsn);
       if (!cur || ts >= cur.ts) newest.set(dsn, { ts, path: p, rec });
     }
-    return { covers: newest, recordCount: records.length, seen, answered };
+    return { covers: newest, recordCount: records.length, seen };
   }
 
   /** A station's `p2p_did`, the key a stored image's `eufysecurity:` wrapper is decoded with. */
@@ -521,8 +583,20 @@ export function createWarmup(ctx) {
         const ownStation = devs.find((d) => d.sn === sn)?.stationSn;
         for (const [stationSn, session] of ownStationFirst(sessions, ownStation)) {
           if (!session.isConnected) continue;
-          const { covers, recordCount, seen, answered } = await queryStationCovers(session, accountId, stationSn);
+          const { covers, recordCount, seen, answered, notTaken } = await queryStationCovers(
+            session,
+            accountId,
+            stationSn,
+          );
           const entry = covers.get(sn);
+          // Latest-info listed the device but its crop was not taken: the station answered, and the cover it
+          // names is the one already fetched (or, first seen, older than the image on disk).
+          if (!entry && notTaken?.has(sn)) {
+            ctx.eventLog?.(
+              `local refresh: ${sn} — no new cover on station ${stationSn} (latest-info crop ${notTaken.get(sn)})`,
+            );
+            return false;
+          }
           if (!entry) {
             // Diagnostic: did this station return records for this device at all? If it has a newer record
             // whose newest ts carries NO crop, that's "HomeBase wrote the event but not (yet) a crop";
