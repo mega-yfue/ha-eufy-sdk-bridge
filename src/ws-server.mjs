@@ -99,7 +99,13 @@ export function createWsServer(ctx, httpServer) {
     clients.add(ws);
     // On connect, tell the client the schema AND the current auth state, so a frontend knows immediately
     // whether it must drive a 2FA/captcha step before anything else works.
-    send(ws, { event: "hello", schemaVersion: SCHEMA_VERSION, bridgeId: ctx.bridgeId, auth: ctx.authStatus() });
+    send(ws, {
+      event: "hello",
+      schemaVersion: SCHEMA_VERSION,
+      bridgeId: ctx.bridgeId,
+      auth: ctx.authStatus(),
+      imageVault: flags.imageVault,
+    });
     ws.on("close", () => clients.delete(ws));
     ws.on("message", (raw) => handleMessage(ws, raw).catch((e) => console.error("[bridge] ws:", e)));
   });

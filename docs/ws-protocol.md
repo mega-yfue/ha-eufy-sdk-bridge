@@ -448,17 +448,24 @@ Complete a pending Solix 2FA (only when `state == "2fa"`). The code is never log
 
 ### Lifecycle
 
-| event   | payload                                 | when                               |
-| ------- | --------------------------------------- | ---------------------------------- |
-| `hello` | `{ schemaVersion, auth: { state, … } }` | on connect                         |
-| `auth`  | `{ state, image?, method?, retry? }`    | auth state changed                 |
-| `ready` | `{ schemaVersion }`                     | login complete + devices/go2rtc up |
+| event        | payload                                 | when                                      |
+| ------------ | --------------------------------------- | ----------------------------------------- |
+| `hello`      | `{ schemaVersion, auth: { state, … } }` | on connect                                |
+| `auth`       | `{ state, image?, method?, retry? }`    | auth state changed                        |
+| `ready`      | `{ schemaVersion }`                     | login complete + devices/go2rtc up        |
+| `imageVault` | `{ state }`                             | the v8 "Last event" decode status changed |
 
 ```json
 { "event": "hello", "schemaVersion": 1, "bridgeId": "3f2a…", "auth": { "state": "ok" } }
 { "event": "auth", "state": "require_2fa", "method": "email" }
 { "event": "ready", "schemaVersion": 1 }
+{ "event": "imageVault", "state": "no-password" }
 ```
+
+`imageVault` reports how a HomeBase's v8-encrypted ("Local Advanced Encryption") "Last event" cover fared with
+`EUFY_VAULT_PASSWORD`: `ok`, `no-password`, `wrong-password`, `locked` (eufy's attempt limit) or `failed`.
+It is only sent once a v8 cover meets an SDK that can decode it. `hello` and `/healthz` carry the current value
+(absent until then).
 
 ### Device events (forwarded from the SDK, broadcast to all clients)
 
