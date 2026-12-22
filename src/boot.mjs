@@ -131,6 +131,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
       for (const e of FORWARDED_EVENTS)
         eufy.on(e, (payload) => {
           ctx.noteActivity?.(payload?.deviceSn); // any inbound event = the device is alive right now
+          if (e === "motion" && ctx.forwardMotionPush?.(payload) === false) return;
           const detection = DETECTION_EVENTS.has(e);
           if (e === "personDetected" && payload?.deviceSn) recentPerson.set(payload.deviceSn, Date.now());
           if (detection) {
@@ -186,6 +187,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
         await ctx.warmFaceRoster(); // resolve person_id -> name for face-recognition events
         await ctx.warmLastEventImages(); // populate "Last event" from local HomeBase storage on first load
         ctx.startRecordingArchive?.(); // after the warm-ups, which read the same table
+        ctx.startMotionHistory?.(); // same DB lock; disabled unless configured
       })();
     } finally {
       flags.booting = false;
