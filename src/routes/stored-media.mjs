@@ -112,14 +112,16 @@ export function createStoredMediaRoutes(ctx) {
     return res.end(clip.mp4);
   }
 
-  // A HomeBase 3 camera's stored recordings: today's list, and any one by name as an mp4 (recordings.mjs).
-  async function recordings(req, res, { sn }) {
-    const out = (await ctx.listRecordings?.(sn)) ?? { status: 404, error: "recordings unavailable" };
-    return json(
-      res,
-      out.recordings ? 200 : out.status,
-      out.recordings ? { recordings: out.recordings } : { error: out.error },
-    );
+  // A HomeBase 3 camera's stored recordings: today's or one day's list, and any one by name as an mp4
+  // (recordings.mjs). With ?day= the answer names the day, so a caller can tell it from a bridge without it.
+  async function recordings(req, res, { url, sn }) {
+    const day = url.searchParams.get("day") ?? undefined;
+    const out = (await ctx.listRecordings?.(sn, { day })) ?? { status: 404, error: "recordings unavailable" };
+    if (!out.recordings) return json(res, out.status, { error: out.error });
+    return json(res, 200, {
+      recordings: out.recordings,
+      ...(day !== undefined && { day, complete: out.complete }),
+    });
   }
 
   async function recording(req, res, { url, sn }) {
