@@ -472,11 +472,10 @@ export function createWarmup(ctx) {
 
   /**
    * Decode a `v8_eufysecurity:` cover with the SDK's `decodeV8Image`, which uses the owner's vault password
-   * (EUFY_VAULT_PASSWORD). Returns the JPEG, or undefined when the reply is not v8, the SDK has no
-   * `decodeV8Image`, or decoding stops; the step it stopped at is logged. A missing password is logged once.
+   * (EUFY_VAULT_PASSWORD). Returns the JPEG, or undefined when the reply is not v8 or decoding stops; the
+   * step it stopped at is logged. A missing password is logged once.
    */
   async function decodeV8Cover(buf, name) {
-    if (typeof eufy?.decodeV8Image !== "function") return undefined;
     if (buf.subarray(0, V8_TAG.length).toString("latin1") !== V8_TAG) return undefined;
     try {
       const out = await eufy.decodeV8Image(buf);
