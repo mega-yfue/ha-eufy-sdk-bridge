@@ -2,32 +2,27 @@
 // it surfaces the need and lets the frontend answer. A cloud token kicked/expired AFTER boot is treated
 // as a first-class state (`reauth`) so HA stops trusting stale poll data, and re-login is attempted in
 // place. Reads cross-module functions (broadcast, completeBoot) off `ctx` at call time.
+import { setTimeout as sleep } from "node:timers/promises";
 import { LoginStatus } from "@mega-yfue/eufy-sdk";
 
 export function createAuth(ctx) {
   const { eufy } = ctx;
   const { flags } = ctx.state;
 
+  /** The step the last login is waiting on the user for (captcha or 2FA), or `undefined` when none. */
+  function loginStep() {
+    const last = flags.lastLogin;
+    if (last?.status === LoginStatus.Captcha) return { state: "require_captcha", image: last.image, retry: last.retry };
+    if (last?.status === LoginStatus.TwoFactor) return { state: "require_2fa", method: last.method };
+    return undefined;
+  }
+
   /** The normalized auth state a frontend reads — one shape for auth.status, the `auth` event and /healthz. */
   function authStatus() {
     // A post-boot session loss outranks `ready`: surface the re-auth need so HA stops trusting stale state.
-    if (flags.sessionLost) {
-      if (flags.lastLogin?.status === LoginStatus.Captcha) {
-        return { state: "require_captcha", image: flags.lastLogin.image, retry: flags.lastLogin.retry };
-      }
-      if (flags.lastLogin?.status === LoginStatus.TwoFactor) {
-        return { state: "require_2fa", method: flags.lastLogin.method };
-      }
-      return { state: "reauth" }; // kicked; automatic re-login in progress or just failed
-    }
+    if (flags.sessionLost) return loginStep() ?? { state: "reauth" }; // reauth: re-login in progress or just failed
     if (flags.ready) return { state: "ok" };
-    if (flags.lastLogin?.status === LoginStatus.Captcha) {
-      return { state: "require_captcha", image: flags.lastLogin.image, retry: flags.lastLogin.retry };
-    }
-    if (flags.lastLogin?.status === LoginStatus.TwoFactor) {
-      return { state: "require_2fa", method: flags.lastLogin.method };
-    }
-    return { state: "pending" };
+    return loginStep() ?? { state: "pending" };
   }
 
   /** Apply a LoginResult: complete the boot on success, and always tell every client the new auth state. */
@@ -81,7 +76,7 @@ export function createAuth(ctx) {
         "[bridge] the session was replaced again soon after a re-login: is another client signed in on this account?",
       );
     try {
-      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (wait) await sleep(wait);
       await eufy.disconnect().catch(() => {});
       await applyLogin(await eufy.login()); // Ok → clears sessionLost + re-arms; else → surfaces require_2fa
       if (flags.sessionLost)
