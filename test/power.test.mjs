@@ -11,7 +11,12 @@ test("a battery camera is on battery power", () => {
 });
 
 test("a mains-only model is not, even when it resolves the battery capability", () => {
-  assert.equal(onBatteryPower({}, "MAINS", "T8423", ["camera", "light", "battery"]), false);
+  const eufy = { powerTierOf: (sn) => ({ MAINS: "wired" })[sn] };
+  assert.equal(onBatteryPower(eufy, "MAINS", "T8423", ["camera", "light", "battery"]), false);
+});
+
+test("without powerTierOf, the pinned SDK's fallback reads the battery capability alone", () => {
+  assert.equal(onBatteryPower({}, "MAINS", "T8423", ["camera", "light", "battery"]), true);
 });
 
 test("a camera without the battery capability is not", () => {
@@ -47,7 +52,10 @@ test("the rtspStream auto-off skips a mains camera and still turns a battery one
     cfg: { rtspIdleOffMs: 1 },
     state,
     deviceList: async () => devices,
-    eufy: { setProperty: async (sn, name, value) => void writes.push([sn, name, value]) },
+    eufy: {
+      setProperty: async (sn, name, value) => void writes.push([sn, name, value]),
+      powerTierOf: (sn) => ({ MAINS: "wired", BATT: "battery" })[sn],
+    },
   });
   await idle.rtspIdleSweep(); // first sight starts each camera's idle window
   await new Promise((r) => setTimeout(r, 5));
@@ -64,7 +72,7 @@ test("the device summary carries each camera's power tier, and none for a non-ca
   };
   const device = (sn) => ({ describe: () => ({ details: [], ...manifests[sn] }), getProperties: () => ({}) });
   const view = createDeviceView({
-    eufy: { getDevice: async (sn) => device(sn) },
+    eufy: { getDevice: async (sn) => device(sn), powerTierOf: (sn) => ({ MAINS: "wired", BATT: "battery" })[sn] },
     state: { streaming: new Set() },
   });
   assert.equal((await view.describeDevice("MAINS")).power, "wired");
