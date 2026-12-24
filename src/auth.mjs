@@ -46,9 +46,20 @@ export function createAuth(ctx) {
     ctx.broadcast({ event: "auth", ...authStatus() });
   }
 
-  /** Guarded entry: kick off a single re-auth after a post-boot session loss. */
-  function maybeRecoverSession() {
-    if (flags.ready && !flags.sessionLost && !flags.recovering) void onSessionExpired();
+  /**
+   * Guarded entry: kick off a single re-auth after a post-boot session loss. `err` is the SDK's
+   * SessionExpiredError, when there is one.
+   */
+  function maybeRecoverSession(err) {
+    if (flags.ready && !flags.sessionLost && !flags.recovering) void onSessionExpired(err);
+  }
+
+  /**
+   * Re-authenticate when the SDK reports the session expired in the background. The SDK emits that error on
+   * `sessionExpired` only, never on `error`.
+   */
+  function listenForSessionExpiry() {
+    eufy.on("sessionExpired", (err) => maybeRecoverSession(err));
   }
 
   /**
@@ -56,12 +67,21 @@ export function createAuth(ctx) {
    * trusting stale poll data), then try to re-login in place. A fresh login usually needs 2FA — that is
    * broadcast as `require_2fa`, so HA can drive the re-auth immediately.
    */
-  async function onSessionExpired() {
+  async function onSessionExpired(err) {
     flags.sessionLost = true;
     flags.recovering = true; // also blocks push recovery from racing this
     ctx.broadcast({ event: "auth", ...authStatus() });
-    console.error("[bridge] cloud session expired (kicked/invalid) — re-authenticating");
+    // A login before the SDK's hold-off ends extends it, so wait it out first.
+    const wait = Math.max(0, Number(err?.retryAfterMs) || 0);
+    console.error(
+      `[bridge] cloud session expired (kicked/invalid) — re-authenticating${wait ? ` in ${Math.ceil(wait / 1000)} s` : ""}`,
+    );
+    if (err?.contended)
+      console.error(
+        "[bridge] the session was replaced again soon after a re-login: is another client signed in on this account?",
+      );
     try {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
       await eufy.disconnect().catch(() => {});
       await applyLogin(await eufy.login()); // Ok → clears sessionLost + re-arms; else → surfaces require_2fa
       if (flags.sessionLost)
@@ -75,5 +95,5 @@ export function createAuth(ctx) {
     }
   }
 
-  return { authStatus, applyLogin, maybeRecoverSession, onSessionExpired };
+  return { authStatus, applyLogin, maybeRecoverSession, onSessionExpired, listenForSessionExpiry };
 }
