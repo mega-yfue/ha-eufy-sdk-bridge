@@ -160,6 +160,12 @@ export function loadConfig(env = process.env) {
     // converting it is the whole fix. It costs a software encode for as long as someone watches. Empty:
     // every camera is copied, as before.
     transcodeH264: list(env.TRANSCODE_H264),
+    // Cameras served as video only, by serial: go2rtc gets no audio source for them. For a camera whose
+    // sound the bridge cannot serve — /audio answers 404 because it sends aac-eld or g711a, or its microphone
+    // is off. go2rtc dials a stream's audio sources before it answers any consumer that asks for audio, and
+    // that failed dial (a live start, then the Opus loopback) took about 5 s on a mains T8410: as long as
+    // Home Assistant's RTSP client waits, so its live view never opened. Empty: every camera keeps audio.
+    noAudio: list(env.NO_AUDIO),
     // The width a converted feed is scaled to, its height following. Encoding is the cost, and it grows with
     // the picture: a 2880x1616 S340 converted at 1280 wide took about half a desktop core in real time.
     // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
@@ -182,6 +188,10 @@ export function loadConfig(env = process.env) {
     // keeping each one's path inside it. Unset: recordings stay in RECORDINGS_DIR.
     recordingsOldDir: env.RECORDINGS_OLD_DIR || undefined,
     recordingsOldDays: positiveInt(env.RECORDINGS_OLD_DAYS) ?? 30,
+    // How often each HomeBase 3's storage figures are read (see station-storage.mjs). Default 30 min. 0 turns
+    // the read off, and a HomeBase 3 then declares no storage properties.
+    stationStoragePollMs:
+      env.STATION_STORAGE_POLL_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_STORAGE_POLL_MS) ?? 1_800_000),
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four
@@ -201,6 +211,9 @@ export function loadConfig(env = process.env) {
     // carry no person_id). Confirmed on HomeBase 3 (trigger_type 2=motion, 4=person); HB2's values are
     // unverified, so this is OFF by default. See bridge #35.
     personFromRecord: truthy(env.EUFY_PERSON_FROM_RECORD),
+    // The owner's Local Advanced Encryption (vault) password. Lets a v8 (`v8_eufysecurity:`) "Last event"
+    // cover be decoded with the account's vault key. Unset → v8 covers stay undecoded. Never logged.
+    vaultPassword: env.EUFY_VAULT_PASSWORD || undefined,
     // Optional Anker Solix support — a SEPARATE Anker account (its own login + device backend), enabled
     // only when both SOLIX_EMAIL and SOLIX_PASSWORD are set. Independent of the eufy client; its own
     // persisted session file. Country falls back to the eufy country.

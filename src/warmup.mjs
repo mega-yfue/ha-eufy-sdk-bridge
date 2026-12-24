@@ -19,14 +19,17 @@ const REFRESH_DELAY_MS = Number(process.env.EVENT_IMAGE_REFRESH_DELAY_MS) || 300
 
 // The HomeBase writes a new event's crop SECONDS after the motion push, and not on a fixed delay — a
 // single early query gets the previous cover ("unchanged") or a crop-less record, so "Last event"
-// advances its date but shows the previous image. So the local-cover refresh RETRIES on an escalating
-// schedule until a genuinely-new image lands (then nudges HA once and stops). ~60s of coverage total.
-const LOCAL_REFRESH_SCHEDULE = (process.env.EVENT_IMAGE_REFRESH_SCHEDULE_MS || "3000,4000,6000,10000,15000,20000")
+// advances its date but shows the previous image. So the local-cover refresh RETRIES until a
+// genuinely-new image lands (then nudges HA once and stops): every 2s from 3s to 19s after the push, where
+// the crop usually lands, then escalating to 69s. A gap of N seconds delays the image by up to N seconds.
+const LOCAL_REFRESH_SCHEDULE = (
+  process.env.EVENT_IMAGE_REFRESH_SCHEDULE_MS || "3000,2000,2000,2000,2000,2000,2000,2000,2000,5000,10000,15000,20000"
+)
   .split(",")
   .map((n) => Number(n.trim()))
   .filter((n) => Number.isFinite(n) && n > 0);
 
-// The fast schedule above (~58s) often expires BEFORE the HomeBase overwrites the rolling cover with
+// The fast schedule above (~69s) often expires BEFORE the HomeBase overwrites the rolling cover with
 // the new frame — which is exactly why the manual "Refresh Last Event" button (pressed later) works
 // when the auto-refresh didn't. So after the fast ramp, keep polling at a steady interval up to a cap,
 // so the late write is caught automatically and the button becomes unnecessary. Env-tunable.
@@ -49,10 +52,31 @@ const FORCE_REFRESH_ANSWER_MS = Number(process.env.EVENT_IMAGE_FORCE_REFRESH_ANS
 // that still reports itself connected, has its P2P session reopened; if it stays silent for as many again,
 // the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
 const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
+// A station that has never answered the direct read and leaves DIRECT_READ_MAX_UNANSWERED of them in a row
+// unanswered (a HomeBase 2 answers none) is asked latest-info without the direct read first, which saves the
+// ~14 s each unanswered read waits. The direct read is sent to it again once every DIRECT_READ_RETRY_MS, and
+// a station that answers it is read the direct way from then on. Env-tunable.
+const DIRECT_READ_MAX_UNANSWERED = 2;
+const DIRECT_READ_RETRY_MS = Number(process.env.EVENT_IMAGE_DIRECT_READ_RETRY_MS) || 10 * 60_000;
+
+/** The leading tag of a v8 (Local Advanced Encryption) image reply. */
+const V8_TAG = "v8_eufysecurity:";
+
+/** The `imageVault` status a stopped v8 decode reports, by the SDK step it stopped at; any other is "failed". */
+const VAULT_STATUS = { "no-password": "no-password", unwrap: "wrong-password", locked: "locked" };
 
 export function createWarmup(ctx) {
   const { eufy, eventImageDir } = ctx;
   const { faceNames } = ctx.state;
+  let v8PasswordHinted = false;
+  const flags = ctx.state.flags ?? {};
+
+  /** Record the v8 decode status and broadcast it when it changes. */
+  function setImageVault(status) {
+    if (flags.imageVault === status) return;
+    flags.imageVault = status;
+    ctx.broadcast?.({ event: "imageVault", state: status });
+  }
   const storedThumbSeen = ctx.state.storedThumbSeen ?? new Map();
 
   // ── shared serialisation for every P2P DB read (they share one dbChunk/image stream per session) ──
@@ -160,6 +184,17 @@ export function createWarmup(ctx) {
   // sends nothing back to 10000 on either channel) falls back to the latest-info query, as does one that
   // answers with zero rows, so a station whose direct read merely dropped once never swaps to the older form.
   const directReadAnswered = new Set();
+  // Per station that has never answered the direct read: how many in a row went unanswered on a connected
+  // session, and when the last one was sent.
+  const directReadUnanswered = new Map();
+  const directReadAskedAt = new Map();
+
+  /** Whether the direct read is skipped for this station now (see DIRECT_READ_MAX_UNANSWERED). */
+  function directReadSkipped(stationSn) {
+    if (!stationSn || directReadAnswered.has(stationSn)) return false;
+    if ((directReadUnanswered.get(stationSn) ?? 0) < DIRECT_READ_MAX_UNANSWERED) return false;
+    return Date.now() - (directReadAskedAt.get(stationSn) ?? 0) < DIRECT_READ_RETRY_MS;
+  }
   // Per device, the latest-info crop path last seen, and per station, how many latest-info queries in a
   // row went unanswered. One that has answered keeps being asked: a T8200 can miss three in a row and
   // answer the next. One that has not is asked at most every LATEST_INFO_RETRY_MS after three misses, never
@@ -200,7 +235,9 @@ export function createWarmup(ctx) {
    * image is fetched (so a failed fetch is retried); the first one is taken only when no image is on disk
    * yet. A path that never changes is therefore never persisted over a
    * newer image. Each entry is logged with its `event_count`, so a log shows whether the path advances.
-   * Answers the records taken, or `undefined` when the station sent no reply. Caller must hold the DB lock.
+   * Answers `{ taken, notTaken }`, where `taken` holds the records taken and `notTaken` maps each listed
+   * device whose crop was not taken to why ("unchanged", "first seen"), or `undefined` when the station sent
+   * no reply. Caller must hold the DB lock.
    */
   async function queryLatestInfoCovers(session, accountId, stationSn) {
     let chunk = "";
@@ -224,6 +261,7 @@ export function createWarmup(ctx) {
     latestInfoSilent.delete(stationSn);
     latestInfoAnswered.add(stationSn);
     const taken = [];
+    const notTaken = new Map();
     for (const rec of entries) {
       const dsn = rec?.device_sn;
       const p = cropPathOf(rec);
@@ -236,8 +274,9 @@ export function createWarmup(ctx) {
           `(${prev === undefined ? "first seen" : p === prev ? "unchanged" : "advanced"}${take ? ", taken" : ""})`,
       );
       if (take) taken.push({ ...rec, viaLatestInfo: true });
+      else notTaken.set(dsn, prev === undefined ? "first seen" : "unchanged");
     }
-    return taken;
+    return { taken, notTaken };
   }
 
   /** Mark a latest-info crop as seen once its image has been fetched. */
@@ -262,9 +301,14 @@ export function createWarmup(ctx) {
    * Sent twice (the first can be dropped during handshake). Caller must hold the DB lock.
    *
    * `answered` says whether the station replied at all (to the direct read, or to latest-info), so a caller
-   * can tell a station that has no record for a device from one that said nothing.
+   * can tell a station that has no record for a device from one that said nothing. `notTaken` maps a device
+   * latest-info listed without a crop taken to why (see {@link queryLatestInfoCovers}).
+   *
+   * A station that has never answered the direct read and left the last DIRECT_READ_MAX_UNANSWERED unanswered
+   * is not sent it (see {@link directReadSkipped}), only latest-info.
    */
   async function queryStationCovers(session, accountId, stationSn) {
+    if (directReadSkipped(stationSn)) return coversFromLatestInfo(session, accountId, stationSn);
     let chunk = "";
     const onChunk = ({ text }) => (chunk += text);
     session.on("dbChunk", onChunk);
@@ -272,7 +316,17 @@ export function createWarmup(ctx) {
       session.isConnected &&
       session.queryDatabase("history_record_info", { accountId, innerCmd: 10000, query: HISTORY_TABLE_QUERY });
     send();
-    setTimeout(send, 1500);
+    // The resend can land after this read has finished and the caller has released the DB lock, while the
+    // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
+    // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
+    // resend that still collides is dropped: it only repeats a read that is already in flight.
+    const resend = setTimeout(() => {
+      try {
+        send();
+      } catch (err) {
+        ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
+      }
+    }, 1500);
 
     // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
     // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
@@ -287,18 +341,34 @@ export function createWarmup(ctx) {
         break;
       }
     }
+    clearTimeout(resend);
     session.off?.("dbChunk", onChunk);
 
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
     let received = `raw ${chunk.length}B received`;
     let answered = chunk.length > 0;
+    let notTaken;
     const answeredBefore = directReadAnswered.has(stationSn);
-    if (chunk.length) directReadAnswered.add(stationSn);
+    if (chunk.length) {
+      directReadAnswered.add(stationSn);
+      directReadUnanswered.delete(stationSn);
+      directReadAskedAt.delete(stationSn);
+    } else if (stationSn && !answeredBefore && session.isConnected) {
+      const unanswered = (directReadUnanswered.get(stationSn) ?? 0) + 1;
+      directReadUnanswered.set(stationSn, unanswered);
+      directReadAskedAt.set(stationSn, Date.now());
+      if (unanswered === DIRECT_READ_MAX_UNANSWERED) {
+        ctx.eventLog?.(
+          `history query: ${stationSn} left ${unanswered} direct reads in a row unanswered; asking it latest-info ` +
+            `only, and the direct read again every ${Math.round(DIRECT_READ_RETRY_MS / 60_000)} min`,
+        );
+      }
+    }
     // A HomeBase 3 answers the direct read with today's rows only, so a day without events reads as zero rows.
     const answeredEmpty = !records.length && firstJsonObject(chunk)?.mIntRet === 0;
     if ((answeredEmpty || !directReadAnswered.has(stationSn)) && latestInfoDue(stationSn)) {
       const latest = await queryLatestInfoCovers(session, accountId, stationSn);
-      if (latest) [records, received, answered] = [latest, undefined, true];
+      if (latest) [records, received, answered, notTaken] = [latest.taken, undefined, true, latest.notTaken];
       else received += "; latest-info unanswered too";
     }
     if (!records.length && received) {
@@ -314,10 +384,31 @@ export function createWarmup(ctx) {
     if (chunk.length || (session.isConnected && !ctx.state.streaming?.size)) {
       await silenceGuard.noteRead(stationSn, { answered: chunk.length > 0, answeredBefore });
     }
-    // Keep the newest record per device (max start_time), then take its crop path. Ties (or a firmware
-    // that omits start_time) fall back to last-wins, matching the old behaviour for that degenerate case.
-    // Also track, per device, how many records mention it and the newest ts seen even when it has no crop
-    // — so a stale/"unchanged" cover can be told apart from a newer record we skipped for lacking a crop.
+    return { ...coversOf(records), answered, notTaken };
+  }
+
+  /** {@link queryStationCovers} for a station whose direct read is skipped: latest-info alone, when due. */
+  async function coversFromLatestInfo(session, accountId, stationSn) {
+    const due = latestInfoDue(stationSn);
+    const latest = due ? await queryLatestInfoCovers(session, accountId, stationSn) : undefined;
+    if (!latest) {
+      ctx.eventLog?.(
+        `history query: no records parsed (direct read skipped; latest-info ${due ? "unanswered" : "not due"}) ` +
+          `from ${stationSn}`,
+      );
+    }
+    return { ...coversOf(latest?.taken ?? []), answered: Boolean(latest), notTaken: latest?.notTaken };
+  }
+
+  /**
+   * The newest cover per device in `records`, as `{ covers, recordCount, seen }`.
+   *
+   * Keep the newest record per device (max start_time), then take its crop path. Ties (or a firmware
+   * that omits start_time) fall back to last-wins, matching the old behaviour for that degenerate case.
+   * Also track, per device, how many records mention it and the newest ts seen even when it has no crop
+   * — so a stale/"unchanged" cover can be told apart from a newer record we skipped for lacking a crop.
+   */
+  function coversOf(records) {
     const newest = new Map(); // device_sn -> { ts, path }
     const seen = new Map(); // device_sn -> { count, maxTs, maxTsHasCrop }
     for (const rec of records) {
@@ -340,7 +431,7 @@ export function createWarmup(ctx) {
       const cur = newest.get(dsn);
       if (!cur || ts >= cur.ts) newest.set(dsn, { ts, path: p, rec });
     }
-    return { covers: newest, recordCount: records.length, seen, answered };
+    return { covers: newest, recordCount: records.length, seen };
   }
 
   /** A station's `p2p_did`, the key a stored image's `eufysecurity:` wrapper is decoded with. */
@@ -368,11 +459,49 @@ export function createWarmup(ctx) {
     for (let i = 0; i < 40 && !images.has(filePath); i++) await sleep(200);
     session.off?.("image", onImage);
     if (!images.has(filePath) && undecoded) {
-      ctx.eventLog?.(
-        `cover reply for ${filePath.split("/").pop()} is not a JPEG after decoding (${undecoded.length}B, starts ${wrapperTag(undecoded)})`,
-      );
+      const name = filePath.split("/").pop();
+      const jpeg = await decodeV8Cover(undecoded, name);
+      if (jpeg) images.set(filePath, jpeg);
+      else
+        ctx.eventLog?.(
+          `cover reply for ${name} is not a JPEG after decoding (${undecoded.length}B, starts ${wrapperTag(undecoded)})`,
+        );
     }
     return images.get(filePath);
+  }
+
+  /**
+   * Decode a `v8_eufysecurity:` cover with the SDK's `decodeV8Image`, which uses the owner's vault password
+   * (EUFY_VAULT_PASSWORD). Returns the JPEG, or undefined when the reply is not v8, the SDK has no
+   * `decodeV8Image`, or decoding stops; the step it stopped at is logged. A missing password is logged once.
+   */
+  async function decodeV8Cover(buf, name) {
+    if (typeof eufy?.decodeV8Image !== "function") return undefined;
+    if (buf.subarray(0, V8_TAG.length).toString("latin1") !== V8_TAG) return undefined;
+    try {
+      const out = await eufy.decodeV8Image(buf);
+      if (out?.jpeg?.[0] === 0xff && out.jpeg[1] === 0xd8) {
+        setImageVault("ok");
+        return Buffer.from(out.jpeg);
+      }
+      if (out?.phase !== "not-v8") setImageVault(VAULT_STATUS[out?.phase] ?? "failed");
+      if (out?.phase === "no-password") {
+        if (!v8PasswordHinted) {
+          v8PasswordHinted = true;
+          ctx.eventLog?.(
+            "v8 cover: set EUFY_VAULT_PASSWORD (the app's Local Advanced Encryption password) to decode it",
+          );
+        }
+      } else {
+        ctx.eventLog?.(
+          `v8 cover ${name}: not decoded, stopped at ${out?.phase ?? "unknown"}${out?.detail ? ` (${out.detail})` : ""}`,
+        );
+      }
+    } catch (e) {
+      setImageVault("failed");
+      ctx.eventLog?.(`v8 cover ${name}: decode failed: ${e?.message ?? e}`);
+    }
+    return undefined;
   }
 
   /**
@@ -507,8 +636,20 @@ export function createWarmup(ctx) {
         const ownStation = devs.find((d) => d.sn === sn)?.stationSn;
         for (const [stationSn, session] of ownStationFirst(sessions, ownStation)) {
           if (!session.isConnected) continue;
-          const { covers, recordCount, seen, answered } = await queryStationCovers(session, accountId, stationSn);
+          const { covers, recordCount, seen, answered, notTaken } = await queryStationCovers(
+            session,
+            accountId,
+            stationSn,
+          );
           const entry = covers.get(sn);
+          // Latest-info listed the device but its crop was not taken: the station answered, and the cover it
+          // names is the one already fetched (or, first seen, older than the image on disk).
+          if (!entry && notTaken?.has(sn)) {
+            ctx.eventLog?.(
+              `local refresh: ${sn} — no new cover on station ${stationSn} (latest-info crop ${notTaken.get(sn)})`,
+            );
+            return false;
+          }
           if (!entry) {
             // Diagnostic: did this station return records for this device at all? If it has a newer record
             // whose newest ts carries NO crop, that's "HomeBase wrote the event but not (yet) a crop";
@@ -733,7 +874,7 @@ export function createWarmup(ctx) {
   // face-roster + last-event warm-ups, and the /event-image auto-heal. The push-thumbnail path
   // (refreshStoredSnapshotFor), explicit /event-image force (forceRefreshEventImage) and live streaming
   // are untouched.
-  const localEventRefresh = ctx.localEventRefresh !== false;
+  const localEventRefresh = ctx.cfg?.localEventRefresh !== false; // EUFY_LOCAL_EVENT_REFRESH, from loadConfig().cfg
   const noop = () => {};
   const noopAsync = async () => {};
   return {

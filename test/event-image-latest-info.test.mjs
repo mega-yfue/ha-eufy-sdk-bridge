@@ -250,3 +250,106 @@ test("a cover reply the SDK cannot decode is logged with its wrapper tag, never 
   );
   assert.ok(!line.includes("T8010P0000000001"));
 });
+
+/** A station answering every cover with a v8 reply, and a warmup whose client decodes v8 with `decodeV8Image`. */
+function setupV8(decodeV8Image) {
+  const station = fakeStation({ latest: latestFor("/media/mmcblk0p1/video/20261016131534_c00.jpg", 634) });
+  station.rawImage = Buffer.concat([
+    Buffer.from("v8_eufysecurity:T8010P0000000001:0123456789:", "latin1"),
+    Buffer.alloc(300, 7),
+  ]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "latest-info-"));
+  const log = [];
+  const calls = [];
+  const sent = [];
+  const flags = {};
+  const warm = createWarmup({
+    eventImageDir: dir,
+    eventLog: (m) => log.push(m),
+    broadcast: (e) => sent.push(e),
+    state: { faceNames: new Map(), flags },
+    eufy: {
+      getP2pSessions: () => new Map([["HB2", station]]),
+      getDevices: async () => [{ sn: "HB2", p2pDid: P2P_DID }],
+      decodeV8Image: async (blob) => {
+        calls.push(blob);
+        return decodeV8Image(blob);
+      },
+    },
+  });
+  const vault = () => sent.filter((e) => e.event === "imageVault").map((e) => e.state);
+  return { warm, log, calls, station, flags, vault, file: path.join(dir, "last-event-CAM1.jpg") };
+}
+
+test("a v8 cover the client decodes with the vault password is persisted as a JPEG", async () => {
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(64, 1)]);
+  const { warm, log, calls, station, file } = setupV8(async () => ({ jpeg }));
+
+  assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), true);
+  assert.deepEqual(calls, [station.rawImage]);
+  assert.deepEqual(fs.readFileSync(file), jpeg);
+  assert.ok(!log.some((m) => m.includes("is not a JPEG after decoding")));
+});
+
+test("a v8 cover without a vault password logs the hint once and persists nothing", async () => {
+  const { warm, log, calls, file } = setupV8(async () => ({ phase: "no-password" }));
+
+  assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
+  assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
+  assert.equal(calls.length, 2);
+  assert.ok(!fs.existsSync(file));
+  assert.equal(log.filter((m) => m.includes("set EUFY_VAULT_PASSWORD")).length, 1);
+  assert.ok(log.some((m) => m.includes('starts "v8_eufysecurity:"')));
+});
+
+test("a v8 cover the vault refuses logs the step it stopped at, never the serial", async () => {
+  const { warm, log, file } = setupV8(async () => ({ phase: "locked", detail: "code 110001" }));
+
+  assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
+  assert.ok(!fs.existsSync(file));
+  const line = log.find((m) => m.startsWith("v8 cover "));
+  assert.equal(line, "v8 cover 20261016131534_c00.jpg: not decoded, stopped at locked (code 110001)");
+  assert.ok(!log.some((m) => m.includes("T8010P0000000001")));
+});
+
+test("a reply that is not v8 never reaches the vault decoder", async () => {
+  const path_ = "/media/mmcblk0p1/video/20261013100000_c01.jpg";
+  const station = fakeStation({ latest: latestFor(path_, 41) });
+  station.rawImage = Buffer.alloc(300, 9);
+  let called = 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "latest-info-"));
+  const warm = createWarmup({
+    eventImageDir: dir,
+    eventLog: () => {},
+    broadcast: () => {},
+    state: { faceNames: new Map() },
+    eufy: {
+      getP2pSessions: () => new Map([["HB2", station]]),
+      getDevices: async () => [{ sn: "HB2", p2pDid: P2P_DID }],
+      decodeV8Image: async () => (called++, { phase: "not-v8" }),
+    },
+  });
+
+  assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
+  assert.equal(called, 0);
+});
+
+test("the v8 decode status is kept and broadcast once per change", async () => {
+  const answers = [{ phase: "no-password" }, { phase: "no-password" }, { phase: "unwrap" }, { phase: "locked" }];
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(8)]);
+  let next = 0;
+  const { warm, flags, vault } = setupV8(async () => answers[next++] ?? { jpeg });
+
+  for (let i = 0; i < 5; i++) await run(() => warm.refreshLastEventImageFor("CAM1"));
+
+  assert.deepEqual(vault(), ["no-password", "wrong-password", "locked", "ok"]);
+  assert.equal(flags.imageVault, "ok");
+});
+
+test("a decode that stops at another step, or throws, is reported as failed", async () => {
+  for (const decode of [async () => ({ phase: "fetch", detail: "x" }), async () => Promise.reject(new Error("boom"))]) {
+    const { warm, flags } = setupV8(decode);
+    await run(() => warm.refreshLastEventImageFor("CAM1"));
+    assert.equal(flags.imageVault, "failed");
+  }
+});

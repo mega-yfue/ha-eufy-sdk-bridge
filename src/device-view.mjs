@@ -1,6 +1,7 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
+import { restreamAudioForView } from "./restream-audio.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
 // the go2rtc camera registration both read, so a camera is "a device describeDevice gave a `stream`",
@@ -20,11 +21,11 @@ const BATTERY_CAMERA_ACTIVITY_WINDOW_MS = 6 * 60 * 60 * 1000;
  * device class, or `undefined` for a class that is never stale-offlined. `m` is the SDK's `describe()`
  * meta (`codec`, `model`, `capabilities`). Battery-vs-mains is decided exactly as the builder decides it.
  */
-function activityWindowMs(m) {
+function activityWindowMs(eufy, m) {
   if (m.codec === "station") return STATION_ACTIVITY_WINDOW_MS;
   const isCamera = m.capabilities?.includes("camera") || m.capabilities?.includes("video");
   if (isCamera)
-    return onBatteryPower(m.model, m.capabilities)
+    return onBatteryPower(eufy, m.sn, m.model, m.capabilities)
       ? BATTERY_CAMERA_ACTIVITY_WINDOW_MS
       : MAINS_CAMERA_ACTIVITY_WINDOW_MS;
   return undefined;
@@ -48,6 +49,19 @@ export function createDeviceView(ctx) {
     const m = dev.describe();
     const isCamera = m.capabilities.includes("camera") || m.capabilities.includes("video");
     const station = stationOf(dev, m.sn); // {} | { stationSn }
+    // Read on every summary, not cached at boot: the audio primer's saved format appears
+    // the first time live audio is heard, and the next devices.list / device.state is the
+    // update a host already polls. False until both primers can answer DESCRIBE at once.
+    const views = isCamera
+      ? await Promise.all(
+          cameraViews(dev.camera?.()).map(async (view) => ({
+            ...cameraViewOutputs(m.sn, view, dev.camera?.()),
+            lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
+            restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view, m.model),
+          })),
+        )
+      : undefined;
+    const primary = views?.find((view) => view.view === 0);
     return {
       sn: m.sn,
       name: m.name, // owner's device name (e.g. "Dining room"), from device_name
@@ -57,21 +71,28 @@ export function createDeviceView(ctx) {
       capabilities: m.capabilities,
       state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
-      ...liveness(m.sn, station.stationSn, activityWindowMs(m)), // availability facts a host turns into an online/offline verdict
+      ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
-      views: isCamera
-        ? cameraViews(dev.camera?.()).map((view) => ({
-            ...cameraViewOutputs(m.sn, view, dev.camera?.()),
-            lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
-          }))
+      // Same answer as view 0. A summary whose inventory omits the primary optic still
+      // reports that optic: it is the feed the device-level `stream` names.
+      restreamAudio: isCamera
+        ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0, m.model)))
         : undefined,
+      views,
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
-      power: isCamera ? (onBatteryPower(m.model, m.capabilities) ? "battery" : "wired") : undefined,
-      canReboot: m.codec === "station", // HomeBase-only; drives a Reboot button in HA
+      power: isCamera ? (onBatteryPower(eufy, m.sn, m.model, m.capabilities) ? "battery" : "wired") : undefined,
+      canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
+      // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
+      // turns it into a Calibrate button, sent as `device.action` `calibrate`.
+      canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
+      // A HomeBase, or a camera that is its own station: the SDK's reboot() restarts whatever owns the P2P
+      // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
+      // Drives a Reboot button in HA.
+      canReboot: m.codec === "station" || (m.codec === "camera" && station.stationSn === m.sn),
     };
   }
 
@@ -87,9 +108,12 @@ export function createDeviceView(ctx) {
     return typeof stationSn === "string" && stationSn ? { stationSn } : {};
   }
 
-  /** Live property values as a flat `{ name: value }` map (reading schedules a background refresh). */
+  /**
+   * Live property values as a flat `{ name: value }` map (reading schedules a background refresh), plus a
+   * HomeBase 3's storage figures (station-storage.mjs).
+   */
   function propertyState(dev) {
-    const out = {};
+    const out = { ...ctx.stationStorageState?.(dev.sn) };
     for (const [name, pv] of Object.entries(dev.getProperties())) out[name] = pv.value;
     return out;
   }
@@ -246,11 +270,14 @@ export function createDeviceView(ctx) {
         });
       }
     }
-    return [...reported, ...writeOnly];
+    // A HomeBase 3's storage figures, read by the bridge (station-storage.mjs).
+    const storage = ctx.stationStorageSpecs?.(dev.sn, dev.describe?.().model) ?? [];
+    return [...reported, ...writeOnly, ...storage];
   }
 
   async function deviceList() {
     const devices = await eufy.getDevices();
+    ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),
     );

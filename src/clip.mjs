@@ -1,5 +1,6 @@
 // /clip/<sn>: the recording a HomeBase 2 stored for a camera's latest detection, as an mp4. The push names
-// the recording (`payload.p`) and its key (`cipher`); the SDK's `downloadRecording` fetches it over the
+// the recording (`payload.p` from a camera, `payload.file_path` from a video doorbell) and its key
+// (`cipher`); the SDK's `downloadRecording` fetches it over the
 // station's P2P session without waking the camera, and the bundled ffmpeg muxes the elementary streams
 // it returns (no re-encode). One file per camera holds the latest clip, so nothing needs pruning.
 import fs from "node:fs";
@@ -59,9 +60,13 @@ export function createClips(ctx) {
   const made = new Map(); // sn -> the recording last-clip-<sn>.mp4 holds
   const builds = new Map(); // sn -> { recording, done } for the build in progress
 
-  /** `push` listener: remember the recording a detection named. */
+  /**
+   * `push` listener: remember the recording a detection named. A camera names it in `p`; a video doorbell
+   * (T8214, T8213 on a HomeBase 2) sends no `p` and names it in `file_path`, codec-prefixed
+   * (`h264_yyyyMMddHHmmss`), which is the name the station stores it under, so it is kept as-is.
+   */
   function noteRecording(ev) {
-    const recording = ev?.payload?.p;
+    const recording = ev?.payload?.p ?? ev?.payload?.file_path;
     if (!ev?.deviceSn || typeof recording !== "string" || ev.cipher === undefined) return;
     if (latest.get(ev.deviceSn)?.recording === recording) return; // a repeat of the same push
     latest.set(ev.deviceSn, { recording, cipherId: ev.cipher, at: Date.now() });

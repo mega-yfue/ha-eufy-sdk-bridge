@@ -8,14 +8,14 @@ import { streamClientFor, dropStreamClient, isSupersededStreamClient } from "../
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "./live-still.mjs";
 import { liveFeedOpener } from "./live-feed.mjs";
 import { loadPrimer, startPrimer } from "./stream-primer.mjs";
-import { PLACEHOLDER_CODEC, PLACEHOLDER_KEYFRAME } from "./stream-placeholder.mjs";
+import { placeholderFor } from "./stream-placeholder.mjs";
+import { modelVideoCodec } from "./camera-codecs.mjs";
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "./live-audio.mjs";
 import {
   loadAudioFormat,
-  saveAudioFormat,
+  rememberAudioFormat,
   forgetAudioFormat,
   startAudioPrimer,
-  adtsFormat,
   sameAdtsFormat,
   describeAdtsFormat,
 } from "./audio-primer.mjs";
@@ -28,6 +28,61 @@ function json(res, code, body) {
   const s = redactSecrets(JSON.stringify(body));
   res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(s) });
   res.end(s);
+}
+
+function html(res, code, body) {
+  res.writeHead(code, { "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body) });
+  res.end(body);
+}
+
+const esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+/**
+ * The `/` landing page. The bridge is a backend (WS control + HTTP video); it has no dashboard, so the
+ * add-on's ingress "Open Web UI" used to hit the catch-all 404 ("error: not found"). This renders a small
+ * self-contained status page instead — inline CSS and no absolute links, so it's safe behind HA ingress —
+ * and points the user at the integration, which is where their cameras actually appear.
+ */
+function statusPage({ ready, auth, sessionLost, pushConnected, pushIdleSec, streaming, idleSuspended, bridgeId }) {
+  const row = (label, value, cls = "") => `<div class="row"><span>${label}</span><b class="${cls}">${value}</b></div>`;
+  const dot = (ok) => `<span class="dot ${ok ? "on" : "off"}"></span>`;
+  const authLine = ready
+    ? `${dot(true)}Ready`
+    : `${dot(false)}Not authenticated${auth?.state ? ` — ${esc(auth.state)}` : ""}`;
+  const push = pushConnected ? `${dot(true)}Connected` : `${dot(false)}Idle for ${pushIdleSec}s`;
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="10"><title>eufy-sdk bridge</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:24px;background:#0f1115;color:#e6e6e6}
+@media(prefers-color-scheme:light){body{background:#f6f7f9;color:#1b1d22}}
+.card{max-width:560px;margin:0 auto;background:#171a21;border:1px solid #262b35;border-radius:12px;padding:20px 22px}
+@media(prefers-color-scheme:light){.card{background:#fff;border-color:#e3e6ea}}
+h1{font-size:18px;margin:0 0 2px}.sub{opacity:.6;font-size:13px;margin:0 0 16px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #262b35}
+@media(prefers-color-scheme:light){.row{border-color:#edeff2}}
+.row span{opacity:.7}.row b{font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:middle}
+.dot.on{background:#3fb950}.dot.off{background:#f85149}
+.warn{color:#f0883e}
+.note{margin-top:18px;padding-top:14px;border-top:1px solid #262b35;font-size:13px;opacity:.8}
+code{background:#262b35;padding:1px 5px;border-radius:4px}
+@media(prefers-color-scheme:light){code{background:#eef0f3}}
+</style></head>
+<body><div class="card">
+<h1>eufy-sdk bridge</h1>
+<p class="sub">backend service — WS control + HTTP video + go2rtc</p>
+${row("Status", authLine)}
+${sessionLost ? row("Session", `${dot(false)}Lost — re-auth needed`, "warn") : ""}
+${row("Push channel", push)}
+${row("Active streams", streaming.length)}
+${row("Idle-suspended", idleSuspended.length)}
+${row("Bridge ID", esc(bridgeId ?? "—"))}
+<p class="note">This is the backend bridge — there's no dashboard here. Your eufy cameras and controls appear in
+Home Assistant via the <b>eufy-sdk</b> integration (<b>Settings → Devices &amp; Services</b>). Machine-readable
+status: <code>/healthz</code>.</p>
+</div></body></html>`;
 }
 
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
@@ -83,6 +138,23 @@ export function createHttpHandler(ctx) {
   const dropDedicatedClient = ctx.dropStreamClient ?? dropStreamClient;
   const controlLeases = new WeakSet();
   const isOwnStation = (sn) => Boolean(eufy && sn && eufy.deviceState?.(sn)?.stationSn === sn);
+  // The device's model T-code from the control client's device model, or undefined. getDevice is memoized
+  // (client.mjs) and filled at boot; an uncached one takes 1-2 s, so the wait is capped at `waitMs` to keep
+  // /stream's first answer inside the consumer's 5 s DESCRIBE wait. Past the cap the model counts as unknown.
+  const deviceModel = async (sn, waitMs = 1000) => {
+    let timer;
+    try {
+      const device = await Promise.race([
+        eufy?.getDevice(sn),
+        new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
+      ]);
+      return device?.describe?.()?.model || undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const openStreamClient = (sn, c) => {
     if (!isOwnStation(sn)) return dedicatedStreamClient(sn, c);
     const lease = Promise.resolve(eufy);
@@ -216,9 +288,107 @@ export function createHttpHandler(ctx) {
         streamIdleMs: cfg.streamIdleMs, // 0 = idle auto-off disabled
         pushConnected: flags.pushConnected, // FCM push channel — events (motion/doorbell/…) ride this
         pushIdleSec: flags.pushConnected ? 0 : Math.round((Date.now() - flags.pushSince) / 1000),
+        imageVault: flags.imageVault, // v8 "Last event" decode status; absent until a v8 cover is met
       });
     }
+    // The landing page the add-on's ingress "Open Web UI" / sidebar panel opens. The bridge has no
+    // dashboard, so without this `/` falls to the catch-all 404 and the panel shows "error: not found".
+    // Render it before the auth gate so it also works while the bridge is still logging in.
+    if (url.pathname === "/" || url.pathname === "") {
+      return html(
+        res,
+        200,
+        statusPage({
+          ready: flags.ready,
+          auth: ctx.authStatus(),
+          sessionLost: flags.sessionLost,
+          pushConnected: flags.pushConnected,
+          pushIdleSec: flags.pushConnected ? 0 : Math.round((Date.now() - flags.pushSince) / 1000),
+          streaming: [...streaming],
+          idleSuspended: [...idleSuspended],
+          bridgeId: ctx.bridgeId,
+        }),
+      );
+    }
+
     if (!flags.ready) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus() });
+
+    if (kind === "talkback" && sn && req.method === "POST") {
+      const remote = req.socket?.remoteAddress;
+      if (remote !== "127.0.0.1" && remote !== "::1" && remote !== "::ffff:127.0.0.1") {
+        return json(res, 403, { error: "talkback is only allowed from loopback" });
+      }
+      let lease;
+      let talk;
+      try {
+        lease = openStreamClient(sn, cfg);
+        const sc = await lease;
+        const dev = await sc.getDevice(sn);
+        const cam = dev?.camera?.();
+        if (!cam?.talkback) {
+          dropClient(sn, lease);
+          return json(res, 404, { error: "talkback not supported on this device" });
+        }
+        talk = await cam.talkback();
+        if (req.destroyed) {
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+          return;
+        }
+        if (talk.codec !== "aac-lc") {
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+          return json(res, 415, { error: `unsupported talkback codec: ${talk.codec ?? "unknown"}` });
+        }
+        ctx.eventLog?.(`/talkback ${sn} opened`);
+        const sink = talk.writable();
+        let closed = false;
+        let ended = false;
+        let bytes = 0;
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          req.unpipe(sink);
+          ctx.eventLog?.(`/talkback ${sn} closed (${bytes}B)`);
+          void talk.stop().catch(() => {});
+          dropClient(sn, lease);
+        };
+        const onTalkError = (e) => {
+          ctx.eventLog?.(`/talkback ${sn} error: ${e?.message ?? e}`);
+          cleanup();
+          if (!res.headersSent) json(res, 502, { error: String(e?.message ?? e) });
+        };
+        talk.once("finished", () => {
+          if (!res.headersSent) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+          }
+          cleanup();
+        });
+        req.on("data", (chunk) => {
+          if (!closed) {
+            if (bytes === 0) ctx.eventLog?.(`/talkback ${sn} receiving audio (${chunk.length}B)`);
+            bytes += chunk.length;
+          }
+        });
+        req.on("end", () => {
+          ended = true;
+        });
+        req.on("close", () => {
+          if (!ended) cleanup();
+        });
+        req.on("error", cleanup);
+        sink.on("error", onTalkError);
+        talk.on("error", onTalkError);
+        req.pipe(sink);
+      } catch (e) {
+        if (talk) void talk.stop().catch(() => {});
+        if (lease) dropClient(sn, lease);
+        ctx.eventLog?.(`/talkback ${sn} open failed: ${e?.message ?? e}`);
+        if (!res.headersSent) json(res, isUnreachable(e) ? 504 : 500, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
 
     let view = 0;
     let outputResolution;
@@ -307,7 +477,7 @@ export function createHttpHandler(ctx) {
         // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
         // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.
         const desc = device.describe?.();
-        const onBattery = onBatteryPower(desc?.model, desc?.capabilities);
+        const onBattery = onBatteryPower(eufy, sn, desc?.model, desc?.capabilities);
         let wantLive = cfg.snapshotLive === "auto" ? !onBattery : cfg.snapshotLive;
         switch (snapshotMode) {
           case "live":
@@ -512,14 +682,18 @@ export function createHttpHandler(ctx) {
       res.once("close", onGone);
       // Instant start: answer now with the last live keyframe, repeated until the live feed takes over, so
       // the consumer's RTSP DESCRIBE does not time out while the camera wakes (see stream-primer.mjs).
-      // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead. Only
-      // where live keyframes are kept — an H.265 camera recovers from the H.264 stand-in through that file.
+      // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead, in the
+      // codec its model is listed with (camera-codecs.mjs). A model not listed there gets no stand-in and waits
+      // for its live video: go2rtc does not move a consumer that fixed its codec on the stand-in to a live
+      // track in another codec. Only where live keyframes are kept, so the next start has the real picture.
       // Only the primary view: whether a secondary one exists is known once the camera answers, and that
       // answer must stay a 404 rather than a primed response.
       const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
       let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
-      if (!primer && instant && cfg.streamPlaceholder && eventImageDir)
-        primer = { au: PLACEHOLDER_KEYFRAME, codec: PLACEHOLDER_CODEC, placeholder: true };
+      if (!primer && instant && cfg.streamPlaceholder && eventImageDir) {
+        const stand = placeholderFor(modelVideoCodec(await deviceModel(sn)));
+        if (stand) primer = { ...stand, placeholder: true };
+      }
       let stopPrimer;
       if (primer && !gone) {
         res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-cache" });
@@ -576,15 +750,27 @@ export function createHttpHandler(ctx) {
           // keep streaming, so a continuous consumer (an NVR, say) must not lose it. Unknown → battery.
           // Only a battery stream has a budget to extend, so only it asks to hear about one.
           const desc = dev.describe?.();
-          const battery = desc ? onBatteryPower(desc.model, desc.capabilities) : true;
+          const battery = desc ? onBatteryPower(client, sn, desc.model, desc.capabilities) : true;
           const cam = dev.camera?.();
+          // View 0 through live() — the path a battery camera takes, because of the budget notice — hears
+          // the consumer's first audio frame and keeps its ADTS format. aac-lc `data` is already one ADTS
+          // frame; any other codec is not, and is forgotten the way /audio forgets it. openReadable is
+          // video-only, so this callback is never attached there. It must not pause the consumer: the video
+          // Readable is the only backpressure, and the listener detaches after this one frame.
+          const onFirstAudio =
+            kind === "stream" && view === 0
+              ? (frame) => {
+                  const bytes = frame?.codec === "aac-lc" ? frame.data : null;
+                  void rememberAudioFormat(eventImageDir, source.id, bytes);
+                }
+              : undefined;
           const openFeed =
             kind === "audio"
               ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
-              : liveFeedOpener(
-                  cam,
-                  battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : undefined,
-                );
+              : liveFeedOpener(cam, {
+                  ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : {}),
+                  ...(onFirstAudio ? { onFirstAudio } : {}),
+                });
           if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
           if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
           if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
@@ -609,15 +795,17 @@ export function createHttpHandler(ctx) {
             feed.destroy(); // detaches from the shared live source, so it can stop
             return;
           }
-          // The stand-in picture is H.264, and the consumer's ffmpeg fixed its codec on it: an H.265 camera
-          // cannot follow in this response. Keep its keyframe and end the response; go2rtc reconnects at once,
-          // is primed with the right codec, and joins the still-warm stream (the source lingers a few seconds).
+          // The consumer's ffmpeg fixed its codec on the stand-in, so live video in another codec cannot follow
+          // in this response. That happens only when camera-codecs.mjs lists the model under the wrong codec.
+          // Keep the live keyframe and end the response, so the next request is primed with the right codec.
+          // go2rtc 1.9.9 re-attaches an existing consumer only to a track of the same codec, so a viewer that
+          // negotiated the stand-in's codec (WebRTC) can stay connected with no picture until it reconnects.
           const liveCodec = keyframeCodec(first);
-          if (primer?.placeholder && liveCodec && liveCodec !== PLACEHOLDER_CODEC) {
+          if (primer?.placeholder && liveCodec && liveCodec !== primer.codec) {
             if (eventImageDir)
               await fs.promises.writeFile(lastLiveKeyframeFile(eventImageDir, source.id), first).catch(() => {});
-            ctx.eventLog?.(
-              `/stream ${sn} → live video is ${liveCodec}, not the stand-in's ${PLACEHOLDER_CODEC} — reconnecting with it`,
+            console.warn(
+              `[bridge] /stream ${sn} → live video is ${liveCodec}, not the stand-in's ${primer.codec}; model ${await deviceModel(sn)} is listed under the wrong codec in camera-codecs.mjs — ending the response so the consumer reconnects`,
             );
             feed.destroy();
             res.destroy();
@@ -626,11 +814,7 @@ export function createHttpHandler(ctx) {
           // Keep the live audio's format for the next cold start. Silence in another format cannot be followed
           // in this response (go2rtc fixed its codec on it): end it, and go2rtc reconnects with the right one.
           if (kind === "audio") {
-            const liveFormat = adtsFormat(first);
-            if (!sameAdtsFormat(audioFormat, liveFormat))
-              await (liveFormat
-                ? saveAudioFormat(eventImageDir, source.id, liveFormat)
-                : forgetAudioFormat(eventImageDir, source.id));
+            const liveFormat = await rememberAudioFormat(eventImageDir, source.id, first);
             if (audioFormat && !sameAdtsFormat(audioFormat, liveFormat)) {
               ctx.eventLog?.(
                 `/audio ${sn} → live audio is ${liveFormat ? describeAdtsFormat(liveFormat) : "not ADTS"}, not the silence's ${describeAdtsFormat(audioFormat)} — reconnecting with it`,

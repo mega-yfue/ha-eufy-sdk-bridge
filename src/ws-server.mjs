@@ -8,6 +8,7 @@ import { SOLIX_CONTROLS, SOLIX_DISABLED } from "./solix.mjs";
 import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, validView } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
+import { createSirenActions } from "./siren-action.mjs";
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
@@ -27,8 +28,38 @@ const AUTHED_COMMANDS = new Set([
   "stream.stop",
 ]);
 
+/**
+ * Run one login step a client drives and log what eufy made of it. The client gets the same result in its
+ * reply, but a frontend can reduce it to "not accepted" or "unknown error", and the bridge log said nothing,
+ * so a wrong answer, an expired captcha and a cooldown looked the same. The answer or code is never logged.
+ */
+export async function loggedAuthStep(step, run, log = console) {
+  let result;
+  try {
+    result = await run();
+  } catch (e) {
+    const code = e?.code != null ? ` (code ${e.code})` : "";
+    const wait = Number.isFinite(e?.retryAfterMs) ? `; eufy asks to wait ${Math.ceil(e.retryAfterMs / 1000)} s` : "";
+    log.error(`[bridge] login: ${step} refused by eufy${code}: ${e?.message ?? e}${wait}`);
+    throw e;
+  }
+  const outcome =
+    result?.status === "ok"
+      ? "accepted, logged in"
+      : result?.status === "2fa"
+        ? `accepted, eufy sent a verification code${result.method ? ` by ${result.method}` : ""}`
+        : result?.status === "captcha"
+          ? result.retry
+            ? "not accepted by eufy, a new captcha was issued (wrong or expired answer)"
+            : "eufy asks for a captcha"
+          : `answered with status ${result?.status}`;
+  log.log(`[bridge] login: ${step} ${outcome}`);
+  return result;
+}
+
 export function createWsServer(ctx, httpServer) {
   const { cfg, eufy, SCHEMA_VERSION, DEBUG, dbg } = ctx;
+  const sirenActions = createSirenActions();
   const { flags, clients } = ctx.state;
 
   const send = (ws, obj) => {
@@ -70,7 +101,13 @@ export function createWsServer(ctx, httpServer) {
     clients.add(ws);
     // On connect, tell the client the schema AND the current auth state, so a frontend knows immediately
     // whether it must drive a 2FA/captcha step before anything else works.
-    send(ws, { event: "hello", schemaVersion: SCHEMA_VERSION, bridgeId: ctx.bridgeId, auth: ctx.authStatus() });
+    send(ws, {
+      event: "hello",
+      schemaVersion: SCHEMA_VERSION,
+      bridgeId: ctx.bridgeId,
+      auth: ctx.authStatus(),
+      imageVault: flags.imageVault,
+    });
     ws.on("close", () => clients.delete(ws));
     ws.on("message", (raw) => handleMessage(ws, raw).catch((e) => console.error("[bridge] ws:", e)));
   });
@@ -120,14 +157,18 @@ export function createWsServer(ctx, httpServer) {
           return reply({ auth: ctx.authStatus(), bridgeId: ctx.bridgeId });
         case "auth.submit": {
           // A 2FA code (`code`) or a captcha answer (`captcha`). The pending id/token is held in the SDK.
-          if (msg.captcha != null) await ctx.applyLogin(await eufy.solveCaptcha(String(msg.captcha)));
-          else if (msg.code != null) await ctx.applyLogin(await eufy.submitVerifyCode(String(msg.code)));
+          if (msg.captcha != null)
+            await ctx.applyLogin(await loggedAuthStep("captcha answer", () => eufy.solveCaptcha(String(msg.captcha))));
+          else if (msg.code != null)
+            await ctx.applyLogin(
+              await loggedAuthStep("verification code", () => eufy.submitVerifyCode(String(msg.code))),
+            );
           else return fail("auth.submit needs { code } (2FA) or { captcha } (captcha answer)");
           return reply({ auth: ctx.authStatus() });
         }
         case "auth.retrigger":
           // Re-request a fresh challenge (new captcha image / new 2FA code).
-          await ctx.applyLogin(await eufy.login());
+          await ctx.applyLogin(await loggedAuthStep("new login challenge", () => eufy.login()));
           return reply({ auth: ctx.authStatus() });
 
         // ── Anker Solix status / challenge (not device controls — no target device / graceful when off) ──
@@ -187,13 +228,19 @@ export function createWsServer(ctx, httpServer) {
           const dev = await eufy.getDevice(msg.sn);
           // Capability surfaces that expose actions. Add more accessors here as needed.
           const ptz = dev.ptz?.();
+          const siren = dev.siren?.();
           const surfaces = [
             dev.smartLight?.(),
             dev.camera?.(),
             dev.lock?.(),
-            dev.siren?.(),
+            siren,
             ptz,
             dev.smartDrop?.(),
+            // RoboVac: startCleaning / pauseCleaning / resumeCleaning / returnToDock, and
+            // the find-robot beep `locate(on?)` — a write `device.set` can't reach (`locating` is
+            // written elsewhere, on this action).
+            dev.vacuumClean?.(),
+            dev.locate?.(),
           ].filter(Boolean);
           // A dotted action walks a sub-API namespace: `preset.goto` is `ptz().preset().goto(id)`.
           // Every segment before the leaf ANSWERS — it hands back the namespace without acting — so it
@@ -218,7 +265,11 @@ export function createWsServer(ctx, httpServer) {
           const t0 = Date.now();
           dbg(`device.action → ${action} sn=${msg.sn} args=${JSON.stringify(args)}${via}`);
           try {
-            const result = await target[leaf](...args);
+            // The siren's `trigger`/`stop` keep the SDK 0.6.0 form on 0.7.0 too (siren-action.mjs).
+            const result =
+              target === siren && path.length === 0
+                ? await sirenActions.invoke(msg.sn, siren, dev.describe?.(), leaf, args)
+                : await target[leaf](...args);
             dbg(`device.action OK ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}`);
             return reply({ result: result ?? null });
           } catch (e) {
@@ -229,7 +280,8 @@ export function createWsServer(ctx, httpServer) {
           }
         }
         case "device.reboot": {
-          // HomeBase-only; SDK throws for a non-hub serial. The hub drops offline for a minute or two.
+          // A HomeBase or a standalone camera (canReboot); the SDK throws for any other serial. The device
+          // drops offline for a minute or two.
           await eufy.reboot(msg.sn);
           return reply({});
         }

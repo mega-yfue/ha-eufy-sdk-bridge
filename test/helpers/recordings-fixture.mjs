@@ -24,10 +24,21 @@ export const row = (sn, stamp, extra = {}) => ({
   ...extra,
 });
 
-/** `modules` are further factories merged into ctx, as server.mjs does. */
-export function setup({ rows = [], env = {}, download, streaming = [], modules = [], muxClip } = {}) {
+/**
+ * `modules` are further factories merged into ctx, as server.mjs does. `rows` is the station's rows, or a
+ * function of the station serial answering them; `devices` is returned so a test can move a camera.
+ */
+export function setup({
+  rows = [],
+  env = {},
+  download,
+  streaming = [],
+  modules = [],
+  muxClip,
+  stationSn = "STATION1",
+} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recordings-"));
-  const calls = { download: [], table: 0, locked: 0 };
+  const calls = { download: [], table: 0, tableOf: [], locked: 0 };
   const cams = new Map(
     ["CAM1", "CAM2"].map((sn) => [
       sn,
@@ -39,7 +50,7 @@ export function setup({ rows = [], env = {}, download, streaming = [], modules =
       },
     ]),
   );
-  const devices = [{ sn: "CAM1", stationSn: "STATION1" }, { sn: "CAM2", stationSn: "STATION1" }, { sn: "STATION1" }];
+  const devices = [{ sn: "CAM1", stationSn }, { sn: "CAM2", stationSn }, { sn: stationSn }];
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw", ...env });
   const state = createState();
   state.flags.ready = true;
@@ -54,10 +65,12 @@ export function setup({ rows = [], env = {}, download, streaming = [], modules =
     eufy: {
       getDevices: async () => devices,
       getDevice: async (sn) => ({ ...devices.find((d) => d.sn === sn), camera: () => cams.get(sn) }),
-      readStationTable: async (stationSn, table) => {
-        assert.deepEqual([stationSn, table], ["STATION1", "history_record_info"]);
+      readStationTable: async (station, table) => {
+        assert.equal(table, "history_record_info");
+        if (typeof rows !== "function") assert.equal(station, stationSn);
         calls.table++;
-        return typeof rows === "function" ? rows() : rows;
+        calls.tableOf.push(station);
+        return typeof rows === "function" ? rows(station) : rows;
       },
     },
     muxClip:
@@ -65,7 +78,7 @@ export function setup({ rows = [], env = {}, download, streaming = [], modules =
   };
   Object.assign(ctx, createRecordings(ctx));
   for (const create of modules) Object.assign(ctx, create(ctx));
-  return { handler: createHttpHandler(ctx), ctx, calls, dir };
+  return { handler: createHttpHandler(ctx), ctx, calls, dir, devices };
 }
 
 export async function get(handler, url) {

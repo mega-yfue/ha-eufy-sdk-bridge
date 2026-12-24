@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 data/
 # Generated at startup from the live device list — contains real serials.
 go2rtc.yaml

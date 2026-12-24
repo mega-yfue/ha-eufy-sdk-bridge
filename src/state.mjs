@@ -17,10 +17,22 @@ export function createState() {
       recovering: false, // a re-auth / push recovery is in flight — blocks the watchdog racing it
       pushConnected: false,
       pushSince: Date.now(),
+      // How the last v8 "Last event" cover fared with the vault password: "ok", "no-password",
+      // "wrong-password", "locked" or "failed". Undefined until a v8 cover meets an SDK that decodes it.
+      imageVault: undefined,
       go2rtcProc: undefined,
     },
     // Interval handles, armed once at boot and cleared on shutdown.
-    timers: { watchdog: null, streamIdle: null, rtspIdle: null, recordings: null, recordingsMidnight: null },
+    timers: {
+      watchdog: null,
+      streamIdle: null,
+      rtspIdle: null,
+      go2rtcRegistry: null,
+      recordings: null,
+      recordingsMidnight: null,
+      stationStorage: null,
+      stationStorageRetry: null,
+    },
 
     clients: new Set(), // connected WS clients (broadcast targets)
     streaming: new Set(), // sns with a live P2P feed piping right now

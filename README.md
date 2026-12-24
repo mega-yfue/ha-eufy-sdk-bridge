@@ -14,6 +14,7 @@ RTSP / WebRTC / MSE / HLS with nothing else to install.
 WS    :3000/ws                     control, state, events     ← the frontend talks to this
 HTTP  :3000/stream/<sn>            live video (Annex-B)       ← go2rtc pulls this
 HTTP  :3000/audio/<sn>             live audio (ADTS AAC)      ← and this, next to the video
+HTTP  :3000/talkback/<sn>          POST ADTS AAC to speaker   ← bundled go2rtc backchannel (loopback only)
 HTTP  :3000/snapshot/<sn>          a JPEG still
 HTTP  :3000/clip/<sn>              the latest detection's recording, as an mp4 (HomeBase 2)
 HTTP  :3000/recordings/<sn>        a camera's recordings today (HomeBase 3)
@@ -28,6 +29,19 @@ drift out of sync.
 Camera summaries advertise SDK-supported optical views and their stream, snapshot and go2rtc source
 identifiers. A secondary optic uses `?view=<view>` on the HTTP endpoints; the primary URLs stay unchanged.
 See [optical views](./docs/ws-protocol.md#optical-views) for selection, older-SDK behavior and per-view stills.
+
+Camera discovery is reconciled with the bundled go2rtc every 30 seconds. A camera learned after login
+becomes available without restarting the bridge. An incomplete discovery keeps saved video and audio
+sources, while a confirmed SDK `deviceRemoved` event retires that camera and its optical views.
+
+`restreamAudio`, on the camera and on each view, is true only when that view's RTSP restream carries
+live audio and will answer RTSP DESCRIBE immediately: `STREAM_INSTANT_START` is on, the video primer
+applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in for a model with a known codec), and a saved audio format
+lets `/audio` answer at once. The bridge learns that format from `/audio` and from the first audio frame
+of a primary `/stream` opened through the SDK `live()` consumer, which is how a battery camera is watched.
+It is false otherwise, including before any live audio has been heard and on every secondary view. There
+is no environment variable for the field. See
+[`restreamAudio`](./docs/ws-protocol.md#restreamaudio).
 
 ## Run it
 

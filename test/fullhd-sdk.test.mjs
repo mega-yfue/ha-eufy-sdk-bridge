@@ -60,7 +60,9 @@ for (const [model, name, views, outputs] of [
         device_name: "Synthetic PoE Bullet PTZ Cam S4 contract probe",
       },
     });
-    t.mock.method(client.mega, "getDeviceParamList", async () => ({ params: [] }));
+    if (typeof client.mega.getDeviceParamList === "function") {
+      t.mock.method(client.mega, "getDeviceParamList", async () => ({ params: [] }));
+    }
     t.after(() => client.rtc.close());
     if (typeof client.mega.rtcIdentity === "function") {
       t.mock.method(client.mega, "rtcIdentity", () => ({
