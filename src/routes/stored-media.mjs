@@ -120,7 +120,7 @@ export function createStoredMediaRoutes(ctx) {
     if (!out.recordings) return json(res, out.status, { error: out.error });
     return json(res, 200, {
       recordings: out.recordings,
-      ...(day !== undefined && { day, complete: out.complete }),
+      ...(day !== undefined && { day }),
     });
   }
 

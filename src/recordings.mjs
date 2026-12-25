@@ -211,7 +211,7 @@ export function createRecordings(ctx) {
   }
 
   /**
-   * `{ byCamera, complete }` of an earlier `day` on a HomeBase 3. One read answers every camera of the
+   * Recordings by camera of an earlier `day` on a HomeBase 3. One read answers every camera of the
    * station, so it is shared while in progress and, unless `keep` is false, for DAY_LIST_MS after it started.
    */
   function dayRecordings(stationSn, day, keep) {
@@ -230,10 +230,9 @@ export function createRecordings(ctx) {
   async function readDay(stationSn, day) {
     const stamp = day.replaceAll("-", "");
     const read = () => eufy.readStationHistory(stationSn, stamp, { signal: AbortSignal.timeout(DAY_READ_MS) });
-    const { rows, complete } = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
+    const rows = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
     // the station's range can take in a row of the neighbouring day
-    const recs = rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp));
-    return { byCamera: byCameraOf(recs), complete };
+    return byCameraOf(rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp)));
   }
 
   /**
@@ -317,8 +316,7 @@ export function createRecordings(ctx) {
   }
 
   /**
-   * `{ recordings }` for `sn` today, `{ recordings, complete }` with `day` (`YYYY-MM-DD`, station-local), or
-   * `{ status, error }`. The station's current day is its whole-table read; an earlier one is read by day.
+   * `{ recordings }` for `sn` today or on `day` (`YYYY-MM-DD`, station-local), or `{ status, error }`. The station's current day is its whole-table read; an earlier one is read by day.
    */
   async function listRecordings(sn, { day } = {}) {
     if (day !== undefined && !isDay(day)) return { status: 400, error: "day is a calendar date, YYYY-MM-DD" };
@@ -335,16 +333,15 @@ export function createRecordings(ctx) {
         if (day > now) return { status: 400, error: "day is in the future" };
         if (day === now) {
           const stamp = day.replaceAll("-", "");
-          return { recordings: list.filter((rec) => rec.name.startsWith(stamp)).map(listed), complete: true };
+          return { recordings: list.filter((rec) => rec.name.startsWith(stamp)).map(listed) };
         }
       }
-      if (!String(stationSn).startsWith("T8030"))
-        return { status: 501, error: "an earlier day is listed on a HomeBase 3 only" };
+      // Which stations read a day is the SDK's to say (their product description); it rejects the others.
       if (typeof eufy.readStationHistory !== "function")
         return { status: 501, error: "this eufy-sdk version cannot list an earlier day (no readStationHistory)" };
       // No row has named the station's zone: this may be its current day, so the list is not kept.
-      const { byCamera, complete } = await dayRecordings(stationSn, day, today() !== undefined);
-      return { recordings: (byCamera.get(sn) ?? []).map(listed), complete };
+      const byCamera = await dayRecordings(stationSn, day, today() !== undefined);
+      return { recordings: (byCamera.get(sn) ?? []).map(listed) };
     } catch (e) {
       log(`/recordings ${sn} failed: ${e?.message ?? e}`);
       return { status: 502, error: String(e?.message ?? e) };

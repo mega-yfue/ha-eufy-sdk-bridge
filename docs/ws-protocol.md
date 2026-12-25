@@ -676,13 +676,13 @@ the SDK's `reason` when the download fails. `?cipher=<id>` passes the `cipherId`
 HomeBase 2 needs and a HomeBase 3 ignores.
 
 `GET /recordings/<sn>?day=YYYY-MM-DD` lists one day the same way, the day being the station's local one:
-`{ "recordings": […], "day": "2026-01-01", "complete": true }`. `complete` is `false` when the station's
-answer stopped before the start of the day, so older recordings can be missing. An earlier day is read from a
-HomeBase 3 page by page, which takes seconds, longer for a busy day; the bridge's other reads of a station's
-database wait meanwhile. The list covers every camera of the station and is served again for 30 minutes. It
-answers 400 for a day that is not a calendar date or is in the future, 501 for an earlier day on another
-station or with an `eufy-sdk` that has no `readStationHistory`, and 502 when the station refuses or does not
-answer.
+`{ "recordings": […], "day": "2026-01-01" }`. An earlier day is read through the SDK's `readStationHistory`, on
+a station whose product description reads its history with inner cmd 10011 (a HomeBase 3 among them), page by
+page, which takes seconds, longer for a busy day; the bridge's other reads of a station's database wait
+meanwhile. The list covers every camera of the station and is served again for 30 minutes. It answers 400 for a
+day that is not a calendar date or is in the future, 501 for an earlier day with an `eufy-sdk` that has no
+`readStationHistory`, and 502 when the SDK does not read that station's history by day, or the station refuses
+or does not answer.
 
 With `RECORDINGS_DIR` set, the bridge saves every recording a HomeBase 3 lists to that folder as
 `<camera serial>/<YYYYMMDDTHHMMSSZ>.mp4`, named for its UTC start. It reads each station's list every
