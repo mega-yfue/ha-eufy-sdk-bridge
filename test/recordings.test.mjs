@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { recordingOf } from "../src/recordings.mjs";
+import { DAY_LIST_MS, recordingOf } from "../src/recordings.mjs";
 import { row, setup, get, files } from "./helpers/recordings-fixture.mjs";
 
 test("recordingOf: names a row's recording by its stamp, starting at the stamp in the row's zone", () => {
@@ -35,6 +35,110 @@ test("/recordings: lists one camera's recordings from the station's table, newes
     ],
   );
   assert.equal(calls.locked, 1); // the table read shares the station's DB stream, so it takes the lock
+});
+
+const HB3 = "T8030P0000000000";
+/** 2026-01-03 23:30 at the station (`-0600`), already the next day in UTC. */
+const NOW = Date.parse("2026-01-04T05:30:00Z");
+const today = [row("CAM1", "20260103120000")];
+const names = (out) => JSON.parse(out.body).recordings.map((r) => r.name);
+
+test("/recordings?day=: lists an earlier day newest first, one read serving every camera of the station", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { handler, calls } = setup({
+    stationSn: HB3,
+    rows: today,
+    history: () => [
+      row("CAM2", "20260103000001"), // the neighbouring day, within the station's range
+      row("CAM1", "20260102120000"),
+      row("CAM2", "20260102121000"),
+      row("CAM1", "20260102130000"),
+      row("CAM1", "20260102140000", { storage_path: "", frame_num: 0 }),
+      row("CAM1", "20260101235959"),
+    ],
+  });
+  const [one, two] = await Promise.all(["CAM1", "CAM2"].map((sn) => get(handler, `/recordings/${sn}?day=2026-01-02`)));
+  assert.equal(one.code, 200);
+  assert.deepEqual(names(one), ["20260102130000", "20260102120000"]);
+  assert.deepEqual(names(two), ["20260102121000"]);
+  const { recordings, ...rest } = JSON.parse(one.body);
+  assert.deepEqual(rest, { day: "2026-01-02" });
+  assert.deepEqual(recordings[1], {
+    name: "20260102120000",
+    cipherId: 0,
+    start: "2026-01-02T18:00:00.000Z",
+    end: "2026-01-02T18:00:59.000Z",
+    frames: 300,
+    trigger: 4,
+  });
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  assert.deepEqual(calls.history, ["20260102"]);
+  assert.equal(calls.locked, calls.table + 1);
+  t.mock.timers.setTime(NOW + DAY_LIST_MS); // past the station's midnight too: 01-03 is an earlier day now
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  await get(handler, "/recordings/CAM1?day=2026-01-03");
+  assert.deepEqual(calls.history, ["20260102", "20260102", "20260103"]);
+});
+
+test("/recordings?day=: the station's own current day is its table read, in the station's zone", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const { handler, calls } = setup({ stationSn: HB3, rows: today, history: () => assert.fail("read by day") });
+  const out = await get(handler, "/recordings/CAM1?day=2026-01-03");
+  assert.deepEqual(names(out), ["20260103120000"]);
+  assert.equal(JSON.parse(out.body).day, "2026-01-03");
+  assert.equal((await get(handler, "/recordings/CAM1?day=2026-01-04")).code, 400); // the future there
+  assert.deepEqual(calls.history, []);
+  assert.deepEqual(Object.keys(JSON.parse((await get(handler, "/recordings/CAM1")).body)), ["recordings"]);
+});
+
+test("/recordings?day=: with no row naming the station's zone the day is read by day, and not kept", async () => {
+  const { handler, calls } = setup({ stationSn: HB3, history: () => [] });
+  for (let i = 0; i < 2; i++) assert.equal((await get(handler, "/recordings/CAM1?day=2026-01-02")).code, 200);
+  assert.deepEqual(calls.history, ["20260102", "20260102"]);
+});
+
+test("/recordings?day=: 400 for a day that is not on the calendar, before the station is asked", async () => {
+  const { handler, calls } = setup({ stationSn: HB3, rows: today, history: () => assert.fail("read by day") });
+  for (const day of ["", "20260102", "2026-02-30", "2026-13-01", "yesterday"])
+    assert.equal((await get(handler, `/recordings/CAM1?day=${day}`)).code, 400, day);
+  assert.equal(calls.table, 0);
+});
+
+test("/recordings?day=: 501 for an earlier day with an SDK that cannot list one", async () => {
+  const old = setup({ stationSn: HB3, rows: today });
+  const out = await get(old.handler, "/recordings/CAM1?day=2026-01-02");
+  assert.equal(out.code, 501);
+  assert.match(JSON.parse(out.body).error, /readStationHistory/);
+});
+
+test("/recordings?day=: 502 with the SDK's reason on a station it does not read by day", async () => {
+  const other = setup({
+    rows: today,
+    history: () => {
+      throw new Error("readStationHistory: T8010P0000000000 does not read its history with cmd 10011");
+    },
+  });
+  const out = await get(other.handler, "/recordings/CAM1?day=2026-01-02");
+  assert.equal(out.code, 502);
+  assert.match(JSON.parse(out.body).error, /cmd 10011/);
+});
+
+test("/recordings?day=: 502 when the station refuses, and the next request asks again", async () => {
+  let refuse = true;
+  const { handler, calls } = setup({
+    stationSn: HB3,
+    rows: today,
+    history: () => {
+      if (refuse) throw new Error("history_record_info refused: -6006");
+      return [];
+    },
+  });
+  const out = await get(handler, "/recordings/CAM1?day=2026-01-02");
+  assert.equal(out.code, 502);
+  assert.match(JSON.parse(out.body).error, /-6006/);
+  refuse = false;
+  assert.equal((await get(handler, "/recordings/CAM1?day=2026-01-02")).code, 200);
+  assert.equal(calls.history.length, 2);
 });
 
 test("/recording: downloads a recording by name and serves the mp4, leaving no file behind", async () => {
