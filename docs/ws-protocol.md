@@ -499,6 +499,12 @@ Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `do
 `vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `contactState`,
 `batteryLevel`, `batteryAlert`, `ptzNotify`, `smartLightState`.
 
+When opt-in T8910 history polling is enabled (see [configuration](docker-compose.md)), a new
+HomeBase 3 sensor motion record is broadcast as the existing `motion` event, with additional
+`source: "local-history"`, `record_id` and station-local `start_time` fields. Existing clients
+need no new event handler. The bridge attempts to match nearby sensor push events to history
+records to avoid double delivery.
+
 The bridge also emits `lockActivity` for discrete C220 (T8506) actions received over MQTT. It includes
 `deviceSn`, numeric `eventType`, `locked`, `method`, `source: "mqtt"`, and `occurredAt` (UTC ISO
 timestamp) when the notification provides a valid clock. Treat this as an activity record; the

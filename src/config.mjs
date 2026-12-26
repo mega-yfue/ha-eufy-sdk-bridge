@@ -191,6 +191,12 @@ export function loadConfig(env = process.env) {
     // the read off, and a HomeBase 3 then declares no storage properties.
     stationStoragePollMs:
       env.STATION_STORAGE_POLL_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_STORAGE_POLL_MS) ?? 1_800_000),
+    // T8910 motion history recovery, opt-in. Avoid monopolising the shared P2P database lock.
+    // Unset, 0, or values below 30s leave this disabled.
+    motionHistoryPollMs:
+      Number(env.EUFY_MOTION_HISTORY_POLL_MS) >= 30_000 && Number(env.EUFY_MOTION_HISTORY_POLL_MS) <= 2_147_483_647
+        ? positiveInt(env.EUFY_MOTION_HISTORY_POLL_MS)
+        : undefined,
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four
