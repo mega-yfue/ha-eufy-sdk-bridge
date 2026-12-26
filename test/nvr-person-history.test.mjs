@@ -1,4 +1,3 @@
-// Created with Codex
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -40,7 +39,10 @@ function setup(enabled = true) {
     dbg() {},
     withDbLock: (fn) => fn(),
     eufy: {
-      getDevices: async () => devices,
+      getDevice: async (sn) => {
+        const device = devices.find((d) => d.sn === sn);
+        return { ...device, describe: () => device };
+      },
       readStationTable: async (sn, table) => {
         assert.equal(sn, station);
         calls.push(table);
@@ -73,7 +75,8 @@ test("I can read T8N00 person history without a push or clip support", async () 
   );
   assert.doesNotMatch(JSON.stringify(reply), /private|Elsewhere|personDetected/);
 });
-test("I reject ambiguous links and unknown faces", async () => {
+test("I reject ambiguous links and unknown faces", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const { request, rows } = setup();
   rows.record_crop_picture_info.push(
     { device_sn: camera, record_id: 101, person_id: 27, detection_type: 2 },
@@ -83,6 +86,7 @@ test("I reject ambiguous links and unknown faces", async () => {
   rows.record_crop_picture_info.pop();
   rows.record_crop_picture_info.pop();
   rows.person_basic_info[0].name = "stranger123";
+  t.mock.timers.tick(30_000);
   assert.ok((await request()).records.every((r) => !r.personName));
 });
 test("I make no station read by default, while signed out or for a different station type", async () => {
@@ -133,24 +137,18 @@ test("I do not publish stale data after logout or a camera move, and recover aft
     assert.equal((await request()).records[0].personName, "Sample");
   }
 });
-test("I keep overlapping camera requests separate in both completion orders", async () => {
-  for (const first of [0, 1]) {
-    const { request, ctx } = setup();
-    const read = ctx.eufy.readStationTable;
-    const gates = [Promise.withResolvers(), Promise.withResolvers()];
-    let n = 0;
-    ctx.eufy.readStationTable = async (sn, table) => {
-      if (table === "history_record_info") await gates[n++].promise;
-      return read(sn, table);
-    };
-    const calls = [request(camera), request(other)];
-    gates[first].resolve();
-    await calls[first];
-    gates[1 - first].resolve();
-    const results = await Promise.all(calls);
+test("two camera orders share one station read and keep their own results", async () => {
+  for (const order of [
+    [camera, other],
+    [other, camera],
+  ]) {
+    const { request, calls } = setup();
+    const results = await Promise.all(order.map(request));
     assert.deepEqual(
       results.map((r) => r.records[0].personName),
-      ["Sample", "Elsewhere"],
+      order.map((sn) => (sn === camera ? "Sample" : "Elsewhere")),
     );
+    await request();
+    assert.deepEqual(calls, ["history_record_info", "record_crop_picture_info", "person_basic_info"]);
   }
 });
