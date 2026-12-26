@@ -20,18 +20,9 @@
  *   still in its pre-write mode is re-sent the write, so a stale value never overrides a newer change.
  */
 
-/** `ArmingMode` names → wire integers (eufy-sdk `ARMING_MODE_WIRE`); the getter answers the integer. */
-const WIRE = { away: 0, home: 1, schedule: 2, custom1: 3, custom2: 4, custom3: 5, off: 6, geo: 47, disarmed: 63 };
+import { armingWire } from "./arming-mode.mjs";
 
-/** A mode in either vocabulary as its wire integer, or `undefined` when it is not a known mode. */
-export function armingWire(v) {
-  if (typeof v === "number" && Number.isInteger(v)) return v;
-  if (typeof v === "string") {
-    if (v in WIRE) return WIRE[v];
-    if (/^\d+$/.test(v)) return Number(v);
-  }
-  return undefined;
-}
+export { armingWire };
 
 export function createArmingConfirm({
   eufy,

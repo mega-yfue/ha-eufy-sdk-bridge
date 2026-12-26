@@ -97,13 +97,9 @@ const httpServer = http.createServer(createHttpHandler(ctx));
 Object.assign(ctx, createWsServer(ctx, httpServer)); // adds send / broadcast / handleMessage
 
 // ── SDK event wiring ──────────────────────────────────────────────────────────────────────────────────
-eufy.on("error", (e) => {
-  console.error(`[bridge] sdk error: ${e?.message ?? e}`);
-  // A kicked/invalid cloud token surfaces as SessionExpiredError (the SDK has already cleared the
-  // session) on the generic error bus. Match by name rather than `instanceof` so it still fires under a
-  // dual-package install where host and SDK hold different class objects.
-  if (e?.name === "SessionExpiredError") ctx.maybeRecoverSession();
-});
+eufy.on("error", (e) => console.error(`[bridge] sdk error: ${e?.message ?? e}`));
+// A kicked/invalid cloud token: the SDK has already cleared the session and reports it on `sessionExpired`.
+ctx.listenForSessionExpiry();
 // Push (FCM) liveness uses explicit transport connect/disconnect events.
 eufy.on("pushConnect", () => {
   state.flags.pushConnected = true;

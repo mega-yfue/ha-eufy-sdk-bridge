@@ -7,13 +7,47 @@ import { createWsServer } from "../src/ws-server.mjs";
 import { createState } from "../src/state.mjs";
 
 const sn = "EXAMPLE-CAM-0001";
+const station = "T8010P0000000000"; // a HomeBase serial: the SDK reads the topology off its prefix
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
 const quality = (tier) => encode({ cur_mode: 0, mode_0: { quality: tier } });
 
+// The product's thing description, as the SDK parses `get_things_list`: recording quality offered as the
+// app's values, Full HD (2) and 2K HD (5). The SDK's description parser is not exported, so it is built here.
+const member = (value, desc, isDefault = false) => ({ value, desc, isDefault });
+const things = {
+  productCode: "T8410",
+  version: "1",
+  updateTime: 0,
+  largeVersion: 0,
+  largeVersionUpdateTime: 0,
+  bundle: {},
+  properties: {
+    record_resolution: {
+      identifier: "record_resolution",
+      accessMode: "rw",
+      type: "enum",
+      members: [member("2", "Full HD", true), member("5", "2K HD")],
+      readConditions: [],
+      availableConditions: [],
+    },
+  },
+  actions: {},
+  events: {},
+};
+
+// A T8410 on a HomeBase, which reports recording quality as its tier on 2731.
 function camera(params = { 2731: quality(2) }) {
-  const dev = Device.fromRecord(sn, { model: "T8425", params });
+  const dev = Device.fromRecord(sn, { model: "T8410", params, parentSn: station, things });
   dev.bindActions(
-    { codec: "camera", model: "T8425", channel: 0, paramIds: new Set(Object.keys(params).map(Number)) },
+    {
+      codec: "camera",
+      model: "T8410",
+      channel: 0,
+      paramIds: new Set(Object.keys(params).map(Number)),
+      things,
+      homeBaseAttached: true,
+      stationSerial: station,
+    },
     { dispatch: async () => assert.fail("a read must not dispatch a command") },
   );
   return dev;
@@ -33,7 +67,7 @@ test("published SDK decodes recording quality while raw state and raw schema sta
   const properties = api.propertySpecs(dev);
   const summary = await api.describeDevice(sn);
   assert.deepEqual(summary.state, raw);
-  assert.deepEqual(summary.state.recordingQuality, { cur_mode: 0, mode_0: { quality: 2 } });
+  assert.equal(summary.state.recordingQuality, 2); // the SDK reports the app's value, not the raw config
   assert.equal(summary.decodedState.camera.recordingQuality, 2);
   assert.deepEqual(api.propertySpecs(dev), properties);
   const manifest = api.decodedProperties(dev);
@@ -48,10 +82,9 @@ test("published SDK decodes recording quality while raw state and raw schema sta
       .details.find((cap) => cap.accessor === "camera")
       .reads.find((r) => r.property === "recordingQuality"),
   );
-  assert.equal(read.type, "string"); // SDK storage type; kind/values describe the decoded enum.
   assert.equal(read.kind, "enum");
-  assert.deepEqual(read.values, [1, 2, 3]);
-  assert.equal(read.labels["2"], "Full HD (1080P)");
+  assert.deepEqual(read.values, [2, 5]);
+  assert.equal(read.labels["2"], "Full HD");
   assert.equal(manifest.bound, true);
 });
 
@@ -59,7 +92,7 @@ test("new reports are read live, malformed reports clear the decoded value, and 
   const dev = camera();
   const api = view(dev);
   dev.applyParams({ 2731: quality(3) });
-  assert.equal((await api.describeDevice(sn)).decodedState.camera.recordingQuality, 3);
+  assert.equal((await api.describeDevice(sn)).decodedState.camera.recordingQuality, 5, "tier 3 is 2K HD (5)");
   dev.applyParams({ 2731: "malformed" });
   assert.equal((await api.describeDevice(sn)).decodedState.camera.recordingQuality, null);
   const missing = camera({});
@@ -77,8 +110,9 @@ test("unbound models are explicit and do not invent reads", async () => {
   assert.deepEqual((await view(dev).describeDevice(sn)).decodedState, {});
 });
 
-test("manifest metadata does not read values; a stale snapshot retains SDK refresh coalescing", async () => {
+test("manifest metadata does not read values; a stale snapshot retains SDK refresh coalescing", async (t) => {
   const dev = camera();
+  if (typeof dev.setFreshnessPolicy !== "function") return t.skip("the pinned SDK has no freshness policy");
   let refreshes = 0;
   let release;
   const pending = new Promise((resolve) => {

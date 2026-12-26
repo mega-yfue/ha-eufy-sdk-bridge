@@ -4,10 +4,9 @@
 // station's P2P session without waking the camera, and the bundled ffmpeg muxes the elementary streams
 // it returns (no re-encode). One file per camera holds the latest clip, so nothing needs pruning.
 import fs from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The ffmpeg arguments that mux `video` (read from `videoIn`) and `audio` (from `audioIn`) into `out`. */
 export function muxArgs({ codec, audio, fps, frames, missingFrames, durationMs }, videoIn, audioIn, out) {

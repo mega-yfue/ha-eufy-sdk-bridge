@@ -55,6 +55,8 @@ async function setup() {
   async function makeClient() {
     if (t.clientGate) await t.clientGate;
     return {
+      // `t.powerTier` (if set) is the SDK's power tier for the camera.
+      powerTierOf: () => t.powerTier,
       getDevice: async () => ({
         // `t.describe` (if set) is the device's manifest; absent, the camera's power source is unknown.
         ...(t.describe ? { describe: () => t.describe } : {}),
@@ -351,6 +353,7 @@ test("the idle sweep leaves a mains camera streaming (an NVR keeps its feed)", a
   const t = await setup();
   // T8423 floodlight: resolves the `battery` capability but is a mains-only model (ha-eufy-sdk-bridge#101).
   t.describe = { sn: "CAM1", model: "T8423", capabilities: ["camera", "video", "battery"] };
+  t.powerTier = "wired";
   try {
     const a = pull(t);
     await until(() => t.feeds.length === 1, "A opened");

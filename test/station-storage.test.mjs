@@ -30,7 +30,7 @@ const INTERNAL_NAMES = [
 ];
 
 /** The module on a bridge that has listed its devices once, as the boot does before the first read. */
-async function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} } = {}) {
+async function setup({ read = async () => DRIVE, devices, vars = {} } = {}) {
   const calls = [];
   const sent = [];
   const eufy = {
@@ -40,12 +40,11 @@ async function setup({ read = async () => DRIVE, devices, sdk = true, vars = {} 
         { sn: "CAM1", model: "T8160", stationSn: "HB3A" },
         { sn: "HB2A", model: "T8010" },
       ],
-  };
-  if (sdk)
-    eufy.readStationStorage = async (sn) => {
+    readStationStorage: async (sn) => {
       calls.push(sn);
       return read(sn);
-    };
+    },
+  };
   const ctx = {
     cfg: loadConfig({ ...env, ...vars }).cfg,
     eufy,
@@ -289,13 +288,6 @@ test("poll: fetches no device list of its own, and reads the HomeBase 3s of the 
   await ctx.deviceList(); // a host's next poll finds one added and the other gone
   await ctx.pollStationStorage();
   assert.deepEqual(calls, ["HB3A", "HB3A", "HB3B"]);
-});
-
-test("an SDK without readStationStorage reads nothing and declares nothing", async () => {
-  const { ctx } = await setup({ sdk: false });
-  await ctx.startStationStorage();
-  assert.equal(ctx.state.timers.stationStorage, null);
-  assert.deepEqual(ctx.propertySpecs(station("HB3A", "T8030")), []);
 });
 
 test("STATION_STORAGE_POLL_MS: 30 min by default, 0 turns the read off, anything else invalid keeps the default", async () => {

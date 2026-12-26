@@ -363,7 +363,8 @@ export function createWsServer(ctx, httpServer) {
           return fail(`unknown cmd: ${cmd}`);
       }
     } catch (e) {
-      if (e?.name === "SessionExpiredError") ctx.maybeRecoverSession();
+      // Matched by name, not `instanceof`, in case the host and the SDK hold different class objects.
+      if (e?.name === "SessionExpiredError") ctx.maybeRecoverSession(e);
       return fail(e);
     }
   }
