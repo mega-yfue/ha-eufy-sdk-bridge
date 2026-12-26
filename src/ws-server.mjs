@@ -9,12 +9,14 @@ import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, validView } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
 import { createSirenActions } from "./siren-action.mjs";
+import { PersonHistoryError, personHistory } from "./nvr-person-history.mjs";
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
 const AUTHED_COMMANDS = new Set([
   "devices.list",
   "device.state",
+  "device.personHistory",
   "device.properties",
   "device.set",
   "device.action",
@@ -187,6 +189,17 @@ export function createWsServer(ctx, httpServer) {
           return reply({ devices: await ctx.deviceList() });
         case "device.state":
           return reply({ device: await ctx.describeDevice(msg.sn) });
+        case "device.personHistory": {
+          try {
+            const records = await personHistory(ctx, msg.sn);
+            if (!flags.ready) return fail("session ended");
+            return reply({ records });
+          } catch (error) {
+            const reason = error instanceof PersonHistoryError ? error.message : "NVR person history unavailable";
+            ctx.dbg(reason);
+            return fail(reason);
+          }
+        }
         case "device.properties": {
           const dev = await eufy.getDevice(msg.sn);
           return reply({

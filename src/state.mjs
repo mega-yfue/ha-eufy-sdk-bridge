@@ -39,6 +39,7 @@ export function createState() {
 
     // person_id -> { name, familiar } — the HomeBase edge-AI face roster, built once at startup.
     faceNames: new Map(),
+    personHistory: new Map(), // station -> shared, session-scoped recording snapshot
 
     // sn -> { jpeg, at } — the retained push thumbnail and when it first appeared (stored-thumbnail.mjs).
     storedThumbSeen: new Map(),
