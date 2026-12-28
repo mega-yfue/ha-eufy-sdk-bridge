@@ -63,6 +63,10 @@ state changes, so a frontend re-renders the challenge without polling. A single 
 means a login elsewhere (e.g. opening the phone app) bumps the bridge into `reauth`; it recovers on its own
 unless the account then demands a 2FA code.
 
+Opening a live view can also be what finds the saved session expired. If eufy then wants a code or captcha, the
+state goes straight from `ok` to `require_2fa` / `require_captcha`, and `/stream` and `/audio` answer 503 for a
+camera whose stream client has yet to log in, until the step is answered.
+
 ### `auth.submit`
 
 Submit a 2FA code **or** a captcha answer. The pending id/token is held inside the bridge.

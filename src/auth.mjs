@@ -25,6 +25,9 @@ export function createAuth(ctx) {
     return loginStep() ?? { state: "pending" };
   }
 
+  /** True while a lost session waits for the user to answer a captcha or 2FA step. */
+  const signInPending = () => flags.sessionLost && loginStep() !== undefined;
+
   /** Apply a LoginResult: complete the boot on success, and always tell every client the new auth state. */
   async function applyLogin(result) {
     flags.lastLogin = result;
@@ -47,6 +50,19 @@ export function createAuth(ctx) {
    */
   function maybeRecoverSession(err) {
     if (flags.ready && !flags.sessionLost && !flags.recovering) void onSessionExpired(err);
+  }
+
+  /**
+   * A stream client found no usable session in the shared file, and its own login ended on a captcha or 2FA step
+   * (`login`). The whole account is signed out then, not one camera, so treat it as a lost session: that surfaces the
+   * step and has the control client, the one `auth.submit` answers, log in. The control client can still hold the
+   * old session in memory, where `login()` would only restore it, so it forgets that first.
+   */
+  function onStreamSignInNeeded(login) {
+    if (!flags.ready || flags.recovering || signInPending()) return;
+    flags.lastLogin = login; // the state shown until the control client's own login answers
+    eufy.clearSession();
+    void onSessionExpired();
   }
 
   /**
@@ -90,5 +106,13 @@ export function createAuth(ctx) {
     }
   }
 
-  return { authStatus, applyLogin, maybeRecoverSession, onSessionExpired, listenForSessionExpiry };
+  return {
+    authStatus,
+    signInPending,
+    applyLogin,
+    maybeRecoverSession,
+    onStreamSignInNeeded,
+    onSessionExpired,
+    listenForSessionExpiry,
+  };
 }

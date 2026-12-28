@@ -1,5 +1,5 @@
 // The per-camera P2P client leases /stream, /audio and /talkback open (see createHttpHandler).
-import { streamClientFor, dropStreamClient } from "../../streams.mjs";
+import { streamClientFor, dropStreamClient, hasStreamClient, isSignInNeeded, signInNeeded } from "../../streams.mjs";
 
 export function createStreamClients(ctx) {
   const { eufy } = ctx;
@@ -30,13 +30,23 @@ export function createStreamClients(ctx) {
       clearTimeout(timer);
     }
   };
+  // Until the user has signed in there is no session for a new client to hydrate: it would log in for itself, and
+  // eufy would send another code while the user types the last one. A client the camera already has can go on.
+  const mustSignInFirst = (sn) => Boolean(ctx.signInPending?.()) && !isOwnStation(sn) && !hasStreamClient(sn);
   const openStreamClient = (sn, c) => {
-    if (!isOwnStation(sn)) return dedicatedStreamClient(sn, c);
-    const lease = Promise.resolve(eufy);
-    controlLeases.add(lease);
+    if (isOwnStation(sn)) {
+      const lease = Promise.resolve(eufy);
+      controlLeases.add(lease);
+      return lease;
+    }
+    if (mustSignInFirst(sn)) return Promise.reject(signInNeeded(sn, ctx.state.flags.lastLogin));
+    const lease = dedicatedStreamClient(sn, c);
+    lease.catch((e) => {
+      if (isSignInNeeded(e)) ctx.onStreamSignInNeeded?.(e.login);
+    });
     return lease;
   };
   const dropClient = (sn, lease) =>
     (lease && controlLeases.has(lease)) || isOwnStation(sn) ? false : dropDedicatedClient(sn, lease);
-  return { openStreamClient, dropClient, deviceModel };
+  return { openStreamClient, dropClient, deviceModel, mustSignInFirst };
 }
