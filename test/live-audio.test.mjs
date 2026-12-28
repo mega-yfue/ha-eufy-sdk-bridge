@@ -16,6 +16,9 @@ function fakeHandle() {
   return h;
 }
 
+// Two synthetic silent ADTS frames, distinguished by the private bit.
+const FIRST = "fff16040017ffc00000007";
+const SECOND = "fff16240017ffc00000007";
 const aac = (hex) => ({ codec: "aac-lc", data: Buffer.from(hex, "hex") });
 
 /** Everything the Readable delivers until it ends. */
@@ -28,12 +31,22 @@ async function drain(readable) {
 test("resolves on the first aac-lc frame and serves every aac-lc frame in order, starting with it", async () => {
   const h = fakeHandle();
   const opening = openAdts(h);
-  h.emit("audio", aac("fff1aa"));
+  h.emit("audio", aac(FIRST));
   const out = await opening;
   h.emit("audio", { codec: "g711a", data: Buffer.from("00", "hex") }); // mid-stream: skipped, not fatal
-  h.emit("audio", aac("fff1bb"));
+  h.emit("audio", aac(SECOND));
   h.emit("stop");
-  assert.equal(await drain(out), "fff1aafff1bb");
+  assert.equal(await drain(out), FIRST + SECOND);
+});
+
+test("the first aac-lc frame must have an AAC-LC ADTS header", async () => {
+  for (const bytes of ["fff1aa", "fff12040017ffc00000007"]) {
+    const h = fakeHandle();
+    const opening = openAdts(h);
+    h.emit("audio", aac(bytes));
+    await assert.rejects(opening, (e) => isNoLiveAudio(e) && /ADTS/.test(e.message));
+    assert.equal(h.stops, 1);
+  }
 });
 
 test("another codec is refused before the response starts", async () => {
@@ -67,10 +80,10 @@ test("a stream that stops before any audio is refused; one that stops later ends
 
   const late = fakeHandle();
   const open = openAdts(late);
-  late.emit("audio", aac("fff1"));
+  late.emit("audio", aac(FIRST));
   const out = await open;
   late.emit("stop");
-  assert.equal(await drain(out), "fff1");
+  assert.equal(await drain(out), FIRST);
 });
 
 test("an error before any audio is a real failure, not 'no audio'", async () => {
@@ -84,7 +97,7 @@ test("an error before any audio is a real failure, not 'no audio'", async () => 
 test("destroying the Readable stops the consumer, which releases the shared pull", async () => {
   const h = fakeHandle();
   const opening = openAdts(h);
-  h.emit("audio", aac("fff1"));
+  h.emit("audio", aac(FIRST));
   const out = await opening;
   out.destroy();
   await new Promise((r) => setImmediate(r));

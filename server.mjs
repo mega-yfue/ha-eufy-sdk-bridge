@@ -5,7 +5,7 @@
 //   HTTP  :PORT/audio/<sn>     live audio (ADTS AAC)          (go2rtc pulls this too)
 //   HTTP  :PORT/snapshot/<sn>  a JPEG still
 //   HTTP  :PORT/clip/<sn>      the latest detection's recording, as an mp4 (HomeBase 2)
-//   HTTP  :PORT/recordings/<sn>          a camera's recordings today (HomeBase 3)
+//   HTTP  :PORT/recordings/<sn>          a camera's recordings today, or on ?day=YYYY-MM-DD (HomeBase 3)
 //   HTTP  :PORT/recording/<sn>/<name>    one stored recording, as an mp4
 //   HTTP  :PORT/healthz        liveness + auth state + which cameras are streaming
 //
@@ -97,13 +97,9 @@ const httpServer = http.createServer(createHttpHandler(ctx));
 Object.assign(ctx, createWsServer(ctx, httpServer)); // adds send / broadcast / handleMessage
 
 // ── SDK event wiring ──────────────────────────────────────────────────────────────────────────────────
-eufy.on("error", (e) => {
-  console.error(`[bridge] sdk error: ${e?.message ?? e}`);
-  // A kicked/invalid cloud token surfaces as SessionExpiredError (the SDK has already cleared the
-  // session) on the generic error bus. Match by name rather than `instanceof` so it still fires under a
-  // dual-package install where host and SDK hold different class objects.
-  if (e?.name === "SessionExpiredError") ctx.maybeRecoverSession();
-});
+eufy.on("error", (e) => console.error(`[bridge] sdk error: ${e?.message ?? e}`));
+// A kicked/invalid cloud token: the SDK has already cleared the session and reports it on `sessionExpired`.
+ctx.listenForSessionExpiry();
 // Push (FCM) liveness uses explicit transport connect/disconnect events.
 eufy.on("pushConnect", () => {
   state.flags.pushConnected = true;

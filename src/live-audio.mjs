@@ -6,6 +6,7 @@
 // sound costs no second P2P session. Measured on a T8200: codec id 0 (aac-lc), every frame one ADTS frame
 // (16 kHz), ~15.6 frames/s — the bytes are served exactly as the station sent them.
 import { Readable } from "node:stream";
+import { adtsFormat } from "./audio-primer.mjs";
 
 /** Content type of an /audio response: ADTS-framed AAC. */
 export const ADTS_CONTENT_TYPE = "audio/aac";
@@ -25,9 +26,8 @@ export const isNoLiveAudio = (e) => e?.code === NO_LIVE_AUDIO;
 export const isNoAudioEvidence = (e) => isNoLiveAudio(e) && (e.reason === "codec" || e.reason === "quiet");
 
 /**
- * Wait for a live() consumer's first `aac-lc` frame, then resolve with a Readable of ADTS bytes that starts
- * with it. Only `aac-lc` is served: its frames arrive ADTS-framed, so they concatenate into a valid .aac
- * stream, while `aac-eld` (raw access units) and `g711a` would need framing of their own.
+ * Check the first audio frame for both the `aac-lc` codec and an AAC-LC ADTS header before resolving
+ * with a Readable that starts with that frame. The codec label alone does not guarantee ADTS framing.
  *
  * Rejects — {@link isNoLiveAudio} — when the camera declares another codec, when video flows for `quietMs`
  * without an audio frame (a microphone that is off sends none), or when nothing arrives within `timeoutMs`.
@@ -78,6 +78,10 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000 } = {}) {
       if (frame.codec !== "aac-lc") {
         // Before the response starts this decides it; afterwards a frame we can't serve is skipped.
         giveUp(`the camera sends ${frame.codec}; only ADTS-framed aac-lc is served`, "codec");
+        return;
+      }
+      if (!settled && adtsFormat(frame.data)?.profile !== 1) {
+        giveUp("the first audio frame has no AAC-LC ADTS header", "codec");
         return;
       }
       out.push(frame.data);

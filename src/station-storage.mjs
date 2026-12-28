@@ -2,8 +2,7 @@
 // each HomeBase 3's storage report (the SDK's `readStationStorage`) and adds the size, used, free, percent
 // used and health of its internal storage and of its drive, and the drive's status and type, to that
 // station's `state` and `device.properties`, broadcasting `propertyChanged` for each one that moved. The sizes
-// are as the station reports them, MB for the internal storage and MiB for the drive. An SDK without
-// `readStationStorage` reads nothing and adds nothing.
+// are as the station reports them, MB for the internal storage and MiB for the drive.
 
 const STORAGE_MODELS = new Set(["T8030"]);
 const FIRST_RETRY_MS = 60_000;
@@ -90,7 +89,7 @@ export function createStationStorage(ctx) {
   const failing = new Set(); // stations whose last read failed, so a failure streak is logged once
   let polling;
 
-  const enabled = () => cfg.stationStoragePollMs > 0 && typeof eufy.readStationStorage === "function";
+  const enabled = () => cfg.stationStoragePollMs > 0;
 
   /**
    * Take the HomeBase 3s from a device list the bridge has just fetched. A read never fetches one, since that

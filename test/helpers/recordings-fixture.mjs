@@ -26,7 +26,8 @@ export const row = (sn, stamp, extra = {}) => ({
 
 /**
  * `modules` are further factories merged into ctx, as server.mjs does. `rows` is the station's rows, or a
- * function of the station serial answering them; `devices` is returned so a test can move a camera.
+ * function of the station serial answering them; `devices` is returned so a test can move a camera. `history`
+ * answers the SDK's `readStationHistory` for a `yyyyMMdd`; without it the SDK has no such method.
  */
 export function setup({
   rows = [],
@@ -36,9 +37,10 @@ export function setup({
   modules = [],
   muxClip,
   stationSn = "STATION1",
+  history,
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recordings-"));
-  const calls = { download: [], table: 0, tableOf: [], locked: 0 };
+  const calls = { download: [], table: 0, tableOf: [], locked: 0, history: [] };
   const cams = new Map(
     ["CAM1", "CAM2"].map((sn) => [
       sn,
@@ -72,6 +74,13 @@ export function setup({
         calls.tableOf.push(station);
         return typeof rows === "function" ? rows(station) : rows;
       },
+      ...(history && {
+        readStationHistory: async (station, day) => {
+          assert.equal(station, stationSn);
+          calls.history.push(day);
+          return history(day);
+        },
+      }),
     },
     muxClip:
       muxClip ?? (async (clip, out) => fs.promises.writeFile(out, Buffer.concat([Buffer.from("MP4:"), clip.video]))),

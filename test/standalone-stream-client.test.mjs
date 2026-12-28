@@ -10,12 +10,13 @@ import { PassThrough, Readable } from "node:stream";
 
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
+import { silentAdtsFrame } from "../src/audio-primer.mjs";
 
 process.env.BRIDGE_STREAM_CONSUMER_LOG_MS = "0"; // no real HTTP at :1984 from the consumer probe
 const { createHttpHandler } = await import("../src/http-routes.mjs");
 
 const VIDEO_FRAME = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
-const ADTS_AUDIO = Buffer.from([0x11, 0x90]);
+const ADTS_AUDIO = silentAdtsFrame({ mpeg2: 0, profile: 1, rateIndex: 8, channels: 1 });
 
 function makeCamera({ openError, liveAudio = false } = {}) {
   let videoOpens = 0;

@@ -2,9 +2,11 @@
 // `history_record_info` table, which its direct read answers with the current day's rows only;
 // `downloadRecording` fetches one by name over the station's P2P session without waking the camera, and
 // the bundled ffmpeg muxes it into an mp4 (see clip.mjs). Older recordings stay downloadable by name until
-// the station's storage rolls over (about two weeks on a HomeBase 3).
+// the station's storage rolls over (about two weeks on a HomeBase 3), and `readStationHistory` lists them
+// one day at a time, on an SDK that has it.
 //
 //   GET /recordings/<sn>          today's recordings for a camera, newest first, as JSON
+//   GET /recordings/<sn>?day=YYYY-MM-DD   that day's, the same way
 //   GET /recording/<sn>/<name>    one recording, as an mp4
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -30,6 +32,25 @@ export const onDrive = (storagePath) =>
 /** The folder a HomeBase 3 keeps one camera's recordings in (`/zx/<volume>/CameraNN`), from one of its paths. */
 /** How long a station's snapshot serves downloads before its list is read again. */
 export const SNAPSHOT_MS = 5 * 60_000;
+
+/** How long an earlier day's list is served again without asking the station. */
+export const DAY_LIST_MS = 30 * 60_000;
+/** The bound on reading one day, all of its pages included. */
+const DAY_READ_MS = 3 * 60_000;
+
+/** True for a `YYYY-MM-DD` that is on the calendar. */
+function isDay(day) {
+  const at = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(day) : undefined;
+  return !!at?.getTime() && at.toISOString().slice(0, 10) === day;
+}
+
+/** The `YYYY-MM-DD` it is now in the zone `±HHMM` a station's rows name, or undefined without one. */
+function todayIn(zone) {
+  const z = /^([+-])(\d{2})(\d{2})$/.exec(zone ?? "");
+  if (!z) return undefined;
+  const offsetMs = (z[1] === "-" ? -1 : 1) * (+z[2] * 60 + +z[3]) * 60_000;
+  return new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
+}
 
 const cameraDirOf = (storagePath) => storagePath.split("/").slice(0, 4).join("/");
 
@@ -73,6 +94,18 @@ export function recordingOf(row) {
   };
 }
 
+/** Recordings by camera serial, each name once, newest first. */
+function byCameraOf(recs) {
+  const byCamera = new Map();
+  for (const rec of recs) {
+    const list = byCamera.get(rec.deviceSn) ?? [];
+    if (!list.some((r) => r.name === rec.name)) list.push(rec);
+    byCamera.set(rec.deviceSn, list);
+  }
+  for (const list of byCamera.values()) list.sort((a, b) => b.name.localeCompare(a.name));
+  return byCamera;
+}
+
 /** The JSON a recording is listed as. */
 const listed = (rec) => ({
   name: rec.name,
@@ -91,11 +124,14 @@ export function createRecordings(ctx) {
    * Per station, the snapshot its latest list left: `paths` maps `${sn}/${name}` of every listed recording to
    * its drive path, or null on internal storage; `dirs` maps a camera to the drive folder its newest row
    * named, or null when that row was on internal storage (a camera with no row in the list keeps its entry);
-   * `at` is when the list was read.
+   * `zone` is the `±HHMM` its newest recording's row named, kept while a list names none; `at` is when the
+   * list was read.
    */
   const snapshots = new Map();
   /** Per station, the list read in progress, shared by every caller. */
   const reads = new Map();
+  /** Per `${station}/${day}`, an earlier day's list as `{ at, list }`, `list` a promise shared by every caller. */
+  const days = new Map();
   /** Per station, when a download last started a list read of its own. */
   const lookups = new Map();
   /**
@@ -145,14 +181,21 @@ export function createRecordings(ctx) {
   async function readStation(stationSn) {
     const read = () => eufy.readStationTable(stationSn, "history_record_info");
     const rows = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
-    const byCamera = new Map();
+    const recs = [];
     const paths = new Map();
     const dirs = new Map(snapshots.get(stationSn)?.dirs);
     const newest = new Map();
     let onAnyDrive = false;
+    let zone = snapshots.get(stationSn)?.zone;
+    let zoneAt = "";
     for (const row of rows) {
       const rec = recordingOf(row);
       if (!rec) continue;
+      recs.push(rec);
+      if (rec.name > zoneAt) {
+        zoneAt = rec.name;
+        zone = (row.payload ?? row).time_zone ?? zone;
+      }
       const key = `${rec.deviceSn}/${rec.name}`;
       if (!paths.has(key)) paths.set(key, rec.storagePath ?? null); // the row the list keeps, as below
       if (rec.storagePath) onAnyDrive = true;
@@ -160,15 +203,36 @@ export function createRecordings(ctx) {
         newest.set(rec.deviceSn, rec.name);
         dirs.set(rec.deviceSn, rec.storagePath ? cameraDirOf(rec.storagePath) : null);
       }
-      const list = byCamera.get(rec.deviceSn) ?? [];
-      if (!list.some((r) => r.name === rec.name)) list.push(rec);
-      byCamera.set(rec.deviceSn, list);
     }
-    for (const list of byCamera.values()) list.sort((a, b) => b.name.localeCompare(a.name));
     // A list with recordings and none on a drive: the station has no drive now, for any of its cameras.
     if (newest.size && !onAnyDrive) for (const sn of dirs.keys()) dirs.set(sn, null);
-    snapshots.set(stationSn, { paths, dirs, at: Date.now() });
-    return byCamera;
+    snapshots.set(stationSn, { paths, dirs, zone, at: Date.now() });
+    return byCameraOf(recs);
+  }
+
+  /**
+   * Recordings by camera of an earlier `day` on a HomeBase 3. One read answers every camera of the
+   * station, so it is shared while in progress and, unless `keep` is false, for DAY_LIST_MS after it started.
+   */
+  function dayRecordings(stationSn, day, keep) {
+    for (const [key, entry] of days) if (entry.at <= Date.now() - DAY_LIST_MS) days.delete(key);
+    const key = `${stationSn}/${day}`;
+    let entry = days.get(key);
+    if (!entry) {
+      entry = { at: Date.now(), list: readDay(stationSn, day) };
+      days.set(key, entry);
+      const drop = () => days.delete(key);
+      entry.list.then(keep ? undefined : drop, drop);
+    }
+    return entry.list;
+  }
+
+  async function readDay(stationSn, day) {
+    const stamp = day.replaceAll("-", "");
+    const read = () => eufy.readStationHistory(stationSn, stamp, { signal: AbortSignal.timeout(DAY_READ_MS) });
+    const rows = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
+    // the station's range can take in a row of the neighbouring day
+    return byCameraOf(rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp)));
   }
 
   /**
@@ -251,15 +315,33 @@ export function createRecordings(ctx) {
     }
   }
 
-  /** `{ recordings }` for `sn`, or `{ status, error }`. */
-  async function listRecordings(sn) {
+  /**
+   * `{ recordings }` for `sn` today or on `day` (`YYYY-MM-DD`, station-local), or `{ status, error }`. The station's current day is its whole-table read; an earlier one is read by day.
+   */
+  async function listRecordings(sn, { day } = {}) {
+    if (day !== undefined && !isDay(day)) return { status: 400, error: "day is a calendar date, YYYY-MM-DD" };
     const found = await cameraOf(sn);
     if (!found.cam) return found;
     const stationSn = await stationOf(sn, found.device);
     if (!stationSn) return { status: 404, error: "no station for this device" };
     try {
-      const list = (await stationRecordings(stationSn)).get(sn) ?? [];
-      return { recordings: list.map(listed) };
+      const today = () => todayIn(snapshots.get(stationSn)?.zone);
+      if (day === undefined || !(day < today())) {
+        const list = (await stationRecordings(stationSn)).get(sn) ?? [];
+        if (day === undefined) return { recordings: list.map(listed) };
+        const now = today(); // by the zone the list just read names
+        if (day > now) return { status: 400, error: "day is in the future" };
+        if (day === now) {
+          const stamp = day.replaceAll("-", "");
+          return { recordings: list.filter((rec) => rec.name.startsWith(stamp)).map(listed) };
+        }
+      }
+      // Which stations read a day is the SDK's to say (their product description); it rejects the others.
+      if (typeof eufy.readStationHistory !== "function")
+        return { status: 501, error: "this eufy-sdk version cannot list an earlier day (no readStationHistory)" };
+      // No row has named the station's zone: this may be its current day, so the list is not kept.
+      const byCamera = await dayRecordings(stationSn, day, today() !== undefined);
+      return { recordings: (byCamera.get(sn) ?? []).map(listed) };
     } catch (e) {
       log(`/recordings ${sn} failed: ${e?.message ?? e}`);
       return { status: 502, error: String(e?.message ?? e) };
