@@ -17,7 +17,7 @@ HTTP  :3000/audio/<sn>             live audio (ADTS AAC)      ← and this, next
 HTTP  :3000/talkback/<sn>          POST ADTS AAC to speaker   ← bundled go2rtc backchannel (loopback only)
 HTTP  :3000/snapshot/<sn>          a JPEG still
 HTTP  :3000/clip/<sn>              the latest detection's recording, as an mp4 (HomeBase 2)
-HTTP  :3000/recordings/<sn>        a camera's recordings today (HomeBase 3)
+HTTP  :3000/recordings/<sn>        a camera's recordings today, or on ?day=YYYY-MM-DD (HomeBase 3)
 HTTP  :3000/recording/<sn>/<name>  one stored recording, as an mp4
 HTTP  :3000/healthz                which cameras are streaming
 ```
