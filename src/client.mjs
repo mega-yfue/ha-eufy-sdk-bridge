@@ -40,7 +40,7 @@ export function createEufy({ cfg, DEBUG_P2P }) {
     // four events: the SDK pre-warms on no event unless the caller lists it (`undefined` is an empty
     // set there, see issue #145), so the bridge has to say which ones.
     prewarmEvents: prewarmEventsFor(cfg.prewarm),
-    // Decodes a v8 cover (see `decodeV8Cover` in warmup.mjs). An SDK without the option ignores it.
+    // Decodes a v8 cover (see `decodeV8Cover` in event-image/cover-store.mjs). An SDK without the option ignores it.
     vaultPassword: cfg.vaultPassword,
     logger: DEBUG_P2P ? new ConsoleLogger() : undefined,
   });
@@ -64,10 +64,16 @@ export function createEufy({ cfg, DEBUG_P2P }) {
  * also the only point where a device that MOVED to another HomeBase gets a fresh command context: until
  * then its cached Device keeps the old station and channel (rare, so not handled beyond re-login).
  *
- * A serial that leaves the account (removed or unshared) is pruned on the next `getDevices()`, so
- * `device.*` commands for it fail with "no device" instead of answering from a stale model, and the
- * SDK's WeakRef in `liveDevices` can clear. `getDevices()` keeps previously known devices on a partial
- * cloud outage, so a transient failure evicts nothing that still exists.
+ * `getDevices()` is read from the cloud once, at the first call (boot) and again after a re-login, and kept
+ * current from the SDK's own poll (`deviceAdded` / `deviceRemoved`), which lists without reading params. Since
+ * eufy-sdk 0.7.0 every `getDevices()` also reads params over P2P from each standalone device, which wakes
+ * battery cameras, and the bridge lists on 30 s and 60 s timers and on every host `devices.list`, so without
+ * the kept list they never sleep (#308).
+ *
+ * A serial that leaves the account (removed or unshared) is pruned when the list is read and on
+ * `deviceRemoved`, so `device.*` commands for it fail with "no device" instead of answering from a stale model,
+ * and the SDK's WeakRef in `liveDevices` can clear. `getDevices()` keeps previously known devices on a partial
+ * cloud outage, so a transient failure evicts nothing that still exists; a failed read is not kept.
  */
 export function memoizeGetDevice(eufy) {
   const cache = new Map(); // sn -> Promise<Device>
@@ -84,11 +90,32 @@ export function memoizeGetDevice(eufy) {
     return p;
   };
   const realList = eufy.getDevices.bind(eufy);
+  let listed; // Promise of the kept list; unset until the first read and after a re-login
   eufy.getDevices = async () => {
-    const devices = await realList();
-    const live = new Set(devices.map((d) => d.sn));
-    for (const sn of cache.keys()) if (!live.has(sn)) cache.delete(sn);
-    return devices;
+    listed ??= realList().then(
+      (devices) => {
+        const live = new Set(devices.map((d) => d.sn));
+        for (const sn of cache.keys()) if (!live.has(sn)) cache.delete(sn);
+        return devices;
+      },
+      (e) => {
+        listed = undefined; // read again next time
+        throw e;
+      },
+    );
+    return [...(await listed)];
   };
-  eufy.forgetDevices = () => cache.clear();
+  eufy.on?.("deviceAdded", (dev) => {
+    if (!dev?.sn || !listed) return;
+    listed = listed.then((list) => (list.some((d) => d.sn === dev.sn) ? list : [...list, dev]));
+  });
+  eufy.on?.("deviceRemoved", (dev) => {
+    if (!dev?.sn) return;
+    cache.delete(dev.sn);
+    if (listed) listed = listed.then((list) => list.filter((d) => d.sn !== dev.sn));
+  });
+  eufy.forgetDevices = () => {
+    cache.clear();
+    listed = undefined;
+  };
 }
