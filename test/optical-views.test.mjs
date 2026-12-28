@@ -443,3 +443,23 @@ test("selected optical sources retain configured go2rtc ports", async (t) => {
     yaml.includes(`${SN}_view_1:\n    - ffmpeg:http://${h.ctx.cfg.selfHost}:${h.ctx.cfg.port}/stream/${SN}?view=1`),
   );
 });
+
+test("device summaries advertise person history only for an opted-in capable station", async (t) => {
+  const h = await setup(t, { model: "T8P10" });
+  h.ctx.eufy.deviceState = () => ({ stationSn: HUB });
+  for (const [enabled, capability] of [
+    [true, undefined],
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    h.ctx.cfg.nvrPersonHistory = enabled;
+    h.ctx.eufy.familiarFacesOf = capability === undefined ? undefined : () => capability;
+    const listed = (await h.ws("devices.list")).devices[0];
+    const single = (await h.ws("device.state")).device;
+    for (const camera of [listed, single]) {
+      if (enabled && capability) assert.equal(camera.personHistory, true);
+      else assert.equal("personHistory" in camera, false);
+    }
+  }
+});

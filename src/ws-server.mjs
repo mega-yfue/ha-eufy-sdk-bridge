@@ -196,6 +196,10 @@ export function createWsServer(ctx, httpServer) {
             return reply({ records });
           } catch (error) {
             const reason = error instanceof PersonHistoryError ? error.message : "NVR person history unavailable";
+            if (!(error instanceof PersonHistoryError)) {
+              console.warn("[bridge] person history lookup:", error.name, error.message);
+              if (error.name === "SessionExpiredError") ctx.maybeRecoverSession?.(error);
+            }
             ctx.dbg(reason);
             return fail(reason);
           }

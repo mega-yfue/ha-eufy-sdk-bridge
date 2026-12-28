@@ -187,8 +187,12 @@ The same shape as one `devices.list` entry, for a single device (identity + capa
 
 ### `device.personHistory`
 
-Set `EUFY_NVR_PERSON_HISTORY=1` to allow a read-only query of person recordings for a T8E00 or T8P00
-on a T8N00. This requires an SDK with RTC station table support. Push notifications may stay off.
+Set `EUFY_NVR_PERSON_HISTORY=1` to enable this read-only query for cameras whose station
+reports familiar-face support through the SDK's `familiarFacesOf`. Older SDKs omit support.
+Both `devices.list` and `device.state` include `personHistory: true` for eligible cameras.
+An unavailable station table returns a read error. The bridge retries after one minute.
+Push notifications may stay off. Named matches on the NVR S4 have not been verified on
+this capability-gated revision.
 The option defaults to off. Enable it only on a trusted network where every bridge client may read
 recognized names.
 

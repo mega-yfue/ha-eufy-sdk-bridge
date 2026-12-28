@@ -1,3 +1,4 @@
+import { supportsPersonHistory } from "./nvr-person-history.mjs";
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
@@ -74,6 +75,7 @@ export function createDeviceView(ctx) {
       ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
+      ...(supportsPersonHistory(ctx, m.sn, isCamera, station.stationSn) ? { personHistory: true } : {}),
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
       // Same answer as view 0. A summary whose inventory omits the primary optic still
       // reports that optic: it is the feed the device-level `stream` names.
