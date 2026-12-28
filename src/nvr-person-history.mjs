@@ -15,15 +15,14 @@ const FACE_DETECTION = 2;
 const idOf = (value) => (/^[1-9]\d*$/.test(String(value)) ? String(value) : undefined);
 
 /**
- * Whether to offer a camera's person history: opted in, and recorded by a station that does not say it lacks
- * face recognition. The station's `is_support_familiar_face` is absent on some stations that do recognise
- * faces, so only an explicit "no" counts against it.
+ * Whether to offer a camera's person history: opted in, and recorded by a station that says it recognises
+ * faces. Some that do leave `is_support_familiar_face` out; those are unknown, so not offered.
  */
 export async function offersPersonHistory({ cfg, eufy }, sn, stationSn) {
   if (!cfg?.nvrPersonHistory || !stationSn || stationSn === sn) return false;
   try {
     const station = await eufy.getDevice(stationSn);
-    return !["0", "false"].includes(String(station.thingValue?.("is_support_familiar_face")).toLowerCase());
+    return ["true", "1"].includes(station.thingValue?.("is_support_familiar_face"));
   } catch {
     return false; // not in this account's device list, so its tables cannot be read either
   }

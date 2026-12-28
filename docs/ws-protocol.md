@@ -191,8 +191,8 @@ The people a station recognised in a camera's recordings today, without needing 
 `EUFY_NVR_PERSON_HISTORY=1`: any client of the bridge can then read names, so use it on a trusted network.
 
 `personHistory: true` in `devices.list` / `device.state` marks the cameras that answer it: those recorded by a
-station (an NVR S4, for one), unless that station says it has no face recognition. A station that says nothing
-is offered, since some that recognise faces leave the field out.
+station (an NVR S4, for one) that says it recognises faces, in its `is_support_familiar_face`. A station that
+leaves the field out may still recognise faces, but is not offered.
 
 ```jsonc
 // →

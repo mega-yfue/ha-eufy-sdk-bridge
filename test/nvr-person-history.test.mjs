@@ -12,7 +12,7 @@ const CAMERA = "T8E00EXAMPLE0001";
 const OTHER = "T8P10EXAMPLE0002";
 const TABLES = ["history_record_info", "record_crop_picture_info", "person_basic_info"];
 
-function setup({ env = { EUFY_NVR_PERSON_HISTORY: "1" }, faces } = {}) {
+function setup({ env = { EUFY_NVR_PERSON_HISTORY: "1" }, faces = "true" } = {}) {
   const recording = (record_id, device_sn) => ({
     station_sn: STATION,
     device_sn,

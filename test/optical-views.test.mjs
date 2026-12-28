@@ -444,14 +444,14 @@ test("selected optical sources retain configured go2rtc ports", async (t) => {
   );
 });
 
-test("a camera's summary offers person history when opted in and its station does not rule faces out", async (t) => {
+test("a camera's summary offers person history when opted in and its station says it recognises faces", async (t) => {
   const h = await setup(t, { model: "T8P10" });
   h.ctx.eufy.deviceState = () => ({ stationSn: HUB });
   const getDevice = h.ctx.eufy.getDevice;
   for (const [enabled, faces, offered] of [
     [true, "true", true],
     [true, "1", true],
-    [true, undefined, true], // a station that recognises faces can leave the field out
+    [true, undefined, undefined], // unknown, not a "no", but no evidence either
     [true, "false", undefined],
     [true, "0", undefined],
     [false, "true", undefined],
