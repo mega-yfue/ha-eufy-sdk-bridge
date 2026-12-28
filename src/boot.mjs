@@ -156,7 +156,8 @@ export function createBoot(ctx, spawnProcess = spawn) {
       // Use the same capability-based view the WS/HA side uses: a camera is a device describeDevice gave
       // a `stream`, NOT deviceClass==="camera" (the SDK downgrades a camera behind a HomeBase to "other"),
       // so go2rtc registers exactly the cameras HA shows.
-      const summaries = await ctx.deviceList();
+      // The one list that reads params from the devices themselves, as the app does on a cold start.
+      const summaries = await ctx.deviceList({ readParams: true });
       const cams = await writeGo2rtcConfig(cfg, summaries);
       startGo2rtc();
       flags.ready = true;

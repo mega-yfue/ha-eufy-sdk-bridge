@@ -12,7 +12,9 @@ function fakeEufy({ serials = ["A", "B"], failFor = new Set() } = {}) {
       if (failFor.has(sn)) throw new Error(`no device ${sn}`);
       return { sn, build: eufy.calls };
     },
-    async getDevices() {
+    listOpts: [],
+    async getDevices(opts) {
+      eufy.listOpts.push(opts);
       return eufy.serials.map((sn) => ({ sn }));
     },
   };
@@ -61,4 +63,11 @@ test("memoizeGetDevice: a serial missing from a fresh getDevices() is dropped, t
   assert.equal(await eufy.getDevice("B"), b1); // still cached
   assert.notEqual(await eufy.getDevice("A"), a1); // re-resolved, not the stale model
   assert.equal(eufy.calls, 3);
+});
+
+test("memoizeGetDevice: getDevices() wakes no camera unless the caller asks for a params read (#308)", async () => {
+  const eufy = fakeEufy();
+  await eufy.getDevices();
+  await eufy.getDevices({ readParams: true });
+  assert.deepEqual(eufy.listOpts, [{ readParams: false }, { readParams: true }]);
 });

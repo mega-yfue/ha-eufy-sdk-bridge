@@ -275,8 +275,9 @@ export function createDeviceView(ctx) {
     return [...reported, ...writeOnly, ...storage];
   }
 
-  async function deviceList() {
-    const devices = await eufy.getDevices();
+  /** Every device, described. `opts` goes to `eufy.getDevices` (client.mjs): `readParams` wakes battery cameras. */
+  async function deviceList(opts) {
+    const devices = await eufy.getDevices(opts);
     ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),

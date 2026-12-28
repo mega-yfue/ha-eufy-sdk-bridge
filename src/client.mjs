@@ -68,6 +68,11 @@ export function createEufy({ cfg, DEBUG_P2P }) {
  * `device.*` commands for it fail with "no device" instead of answering from a stale model, and the
  * SDK's WeakRef in `liveDevices` can clear. `getDevices()` keeps previously known devices on a partial
  * cloud outage, so a transient failure evicts nothing that still exists.
+ *
+ * `getDevices()` here lists from the cloud alone unless the caller passes `readParams: true`. The SDK's own
+ * default also reads params over P2P from every camera, which wakes a standalone battery camera and has it
+ * pinged for minutes: the bridge lists on 30 s and 60 s timers and on every host poll, so that default
+ * never lets one sleep (#308).
  */
 export function memoizeGetDevice(eufy) {
   const cache = new Map(); // sn -> Promise<Device>
@@ -84,8 +89,8 @@ export function memoizeGetDevice(eufy) {
     return p;
   };
   const realList = eufy.getDevices.bind(eufy);
-  eufy.getDevices = async () => {
-    const devices = await realList();
+  eufy.getDevices = async ({ readParams = false } = {}) => {
+    const devices = await realList({ readParams });
     const live = new Set(devices.map((d) => d.sn));
     for (const sn of cache.keys()) if (!live.has(sn)) cache.delete(sn);
     return devices;
