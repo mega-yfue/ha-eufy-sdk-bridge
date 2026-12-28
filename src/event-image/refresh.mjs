@@ -331,22 +331,26 @@ export function createRefresh(ctx, shared) {
    * so a later fetch picks up the fresh image with no button press. Fire-and-forget: the HTTP response
    * still serves the current copy immediately; a genuinely-new image nudges HA to re-pull.
    *
-   * Guards against churning the P2P session: it does nothing while an on-detection refresh is already in
-   * flight for this device (shared {@link pendingRefresh}), and it self-throttles per device to at most
-   * one attempt per {@link AUTOHEAL_COOLDOWN_MS} (0 disables). Only the local-cover path is retried, which
-   * is the one that gets stuck; a pushed-thumbnail (cloud) cam heals through its own retry window.
+   * Guards against churning the P2P session: it does nothing while an on-detection refresh
+   * ({@link pendingRefresh}) or an earlier auto-heal is already in flight for this device, and it
+   * self-throttles per device to at most one attempt per {@link AUTOHEAL_COOLDOWN_MS} (0 disables). Only the
+   * local-cover path is retried, which is the one that gets stuck; a pushed-thumbnail (cloud) cam heals
+   * through its own retry window.
    */
   const lastAutoHeal = new Map(); // sn -> ts of the last auto-heal attempt
+  // Kept apart from pendingRefresh: this is a single attempt, so a detection that arrives during it must still
+  // start its own retry loop. The DB lock keeps their cover queries from overlapping.
+  const pendingAutoHeal = new Set(); // sn
   function autoHealEventImage(sn) {
-    if (!sn || !AUTOHEAL_COOLDOWN_MS || pendingRefresh.has(sn)) return;
+    if (!sn || !AUTOHEAL_COOLDOWN_MS || pendingRefresh.has(sn) || pendingAutoHeal.has(sn)) return;
     const now = Date.now();
     if (now - (lastAutoHeal.get(sn) ?? 0) < AUTOHEAL_COOLDOWN_MS) return;
     lastAutoHeal.set(sn, now);
-    pendingRefresh.add(sn); // mutual-exclusion with onDetectionRefresh: never two cover queries at once
+    pendingAutoHeal.add(sn);
     void refreshLastEventImageFor(sn)
       .then((changed) => nudge(sn, changed))
       .catch(() => {})
-      .finally(() => pendingRefresh.delete(sn));
+      .finally(() => pendingAutoHeal.delete(sn));
   }
 
   return {

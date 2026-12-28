@@ -25,18 +25,40 @@ function setup() {
       getDevice: async () => ({}),
     },
   });
-  return { warm, attempts, advance: (ms) => (now += ms) };
+  /** Let `ms` of mocked time pass, in steps small enough to put each attempt at its own time. */
+  const elapse = async (t, ms) => {
+    for (let passed = 0; passed < ms; passed += 500) {
+      await flush();
+      now += 500;
+      t.mock.timers.tick(500);
+      await flush();
+    }
+  };
+  return { warm, attempts, elapse };
 }
 
 test("a detection checks the HomeBase for its crop every 2 s from 3 s to 19 s after the push", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { warm, attempts, advance } = setup();
+  const { warm, attempts, elapse } = setup();
   warm.onDetectionRefresh("SN1");
-  for (let ms = 0; ms < 20000; ms += 500) {
-    await flush();
-    advance(500);
-    t.mock.timers.tick(500);
-    await flush();
-  }
+  await elapse(t, 20000);
   assert.deepEqual(attempts, [3000, 5000, 7000, 9000, 11000, 13000, 15000, 17000, 19000]);
+});
+
+test("a detection that arrives during an auto-heal still runs its own schedule", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { warm, attempts, elapse } = setup();
+  warm.autoHealEventImage("SN1"); // HA's image poll: one attempt, right away
+  warm.onDetectionRefresh("SN1"); // the push lands while that attempt is still running
+  await elapse(t, 8000);
+  assert.deepEqual(attempts, [0, 3000, 5000, 7000]);
+});
+
+test("an auto-heal does nothing while a detection's schedule is running", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { warm, attempts, elapse } = setup();
+  warm.onDetectionRefresh("SN1");
+  warm.autoHealEventImage("SN1");
+  await elapse(t, 4000);
+  assert.deepEqual(attempts, [3000]);
 });
