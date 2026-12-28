@@ -613,9 +613,9 @@ that audio's format (AAC-LC rate and channel count, from the camera's last live 
 directory as `last-audio-<sn>.json`), one frame per 1024 samples in real time, until the live audio takes
 over. go2rtc dials a camera's sources in turn, so without this an `/audio` waiting for a waking camera's first
 frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never heard here waits for its
-first frame as before (or answers `404`). If the live audio's format differs from the silence, or the camera
-turns out to send no AAC-LC, the bridge ends the connection: go2rtc reconnects, and the next request is primed
-with the new format, or waits and answers `404`.
+first frame and answers `404` if it lacks an AAC-LC ADTS header, even when the codec says `aac-lc`.
+If the bridge already sent silence and the live format differs or is unsupported, it ends the connection.
+When go2rtc reconnects, the bridge primes with the new format or waits for audio and can answer `404`.
 
 ### `restreamAudio`
 
