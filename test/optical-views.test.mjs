@@ -444,22 +444,26 @@ test("selected optical sources retain configured go2rtc ports", async (t) => {
   );
 });
 
-test("device summaries advertise person history only for an opted-in capable station", async (t) => {
+test("a camera's summary offers person history when opted in and its station does not rule faces out", async (t) => {
   const h = await setup(t, { model: "T8P10" });
   h.ctx.eufy.deviceState = () => ({ stationSn: HUB });
-  for (const [enabled, capability] of [
-    [true, undefined],
-    [true, false],
-    [false, true],
-    [true, true],
+  const getDevice = h.ctx.eufy.getDevice;
+  for (const [enabled, faces, offered] of [
+    [true, "true", true],
+    [true, "1", true],
+    [true, undefined, true], // a station that recognises faces can leave the field out
+    [true, "false", undefined],
+    [true, "0", undefined],
+    [false, "true", undefined],
   ]) {
     h.ctx.cfg.nvrPersonHistory = enabled;
-    h.ctx.eufy.familiarFacesOf = capability === undefined ? undefined : () => capability;
-    const listed = (await h.ws("devices.list")).devices[0];
+    h.ctx.eufy.getDevice = async (sn) =>
+      sn === HUB
+        ? { thingValue: (id) => (id === "is_support_familiar_face" ? faces : assert.fail(id)) }
+        : getDevice(sn);
+    const [listed] = (await h.ws("devices.list")).devices;
     const single = (await h.ws("device.state")).device;
-    for (const camera of [listed, single]) {
-      if (enabled && capability) assert.equal(camera.personHistory, true);
-      else assert.equal("personHistory" in camera, false);
-    }
+    assert.equal(listed.personHistory, offered, `list: ${enabled} ${faces}`);
+    assert.equal(single.personHistory, offered, `state: ${enabled} ${faces}`);
   }
 });

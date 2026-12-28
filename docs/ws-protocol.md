@@ -187,24 +187,25 @@ The same shape as one `devices.list` entry, for a single device (identity + capa
 
 ### `device.personHistory`
 
-Set `EUFY_NVR_PERSON_HISTORY=1` to enable this read-only query for cameras whose station
-reports familiar-face support through the SDK's `familiarFacesOf`. Older SDKs omit support.
-Both `devices.list` and `device.state` include `personHistory: true` for eligible cameras.
-An unavailable station table returns a read error. The bridge retries after one minute.
-Push notifications may stay off. Named matches on the NVR S4 have not been verified on
-this capability-gated revision.
-The option defaults to off. Enable it only on a trusted network where every bridge client may read
-recognized names.
+The people a station recognised in a camera's recordings today, without needing a push. Off unless
+`EUFY_NVR_PERSON_HISTORY=1`: any client of the bridge can then read names, so use it on a trusted network.
 
-```json
+`personHistory: true` in `devices.list` / `device.state` marks the cameras that answer it: those recorded by a
+station (an NVR S4, for one), unless that station says it has no face recognition. A station that says nothing
+is offered, since some that recognise faces leave the field out.
+
+```jsonc
+// →
 { "id": 51, "cmd": "device.personHistory", "sn": "EXAMPLE-CAM-0001" }
+// ←
+{ "id": 51, "ok": true, "records": [{ "recordId": "101", "startTime": "2026-01-03 10:11:12", "timeZone": "+0100", "personName": "Sample" }] }
 ```
 
-Only the requesting client receives `records`. Each entry includes a string `recordId` and the station's
-`startTime` and `timeZone` when available. The optional `personName` requires an unambiguous match
-between the recording, its camera's detection metadata and a named station profile. Missing or
-ambiguous matches leave the name unset. The query reads historical data and emits no live events.
-Never use these records to authorize entry.
+`startTime` is the station's local time in `timeZone`. `personName` is there only when every face in the
+recording is the same named person. One station read answers all of its cameras for 30 s; a failed one is
+answered `ok: false` for a minute before the station is asked again.
+
+These are past recordings and arrive late. Never use them to authorize entry.
 
 ### `device.properties`
 
