@@ -18,7 +18,7 @@ export class PersonHistoryError extends Error {}
 
 export function supportsPersonHistory(ctx, sn, isCamera, station) {
   return Boolean(
-    ctx.cfg.nvrPersonHistory && isCamera && station && station !== sn && ctx.eufy.familiarFacesOf?.(sn) === true,
+    ctx.cfg?.nvrPersonHistory && isCamera && station && station !== sn && ctx.eufy.familiarFacesOf?.(sn) === true,
   );
 }
 
@@ -100,7 +100,7 @@ function readStation(ctx, station) {
 }
 
 export async function personHistory(ctx, sn) {
-  if (!ctx.cfg.nvrPersonHistory) throw new PersonHistoryError("NVR person history disabled");
+  if (!ctx.cfg?.nvrPersonHistory) throw new PersonHistoryError("NVR person history disabled");
   if (typeof sn !== "string" || !sn) throw new PersonHistoryError("Unsupported NVR camera");
   const flags = ctx.state.flags;
   const session = flags.lastLogin;
