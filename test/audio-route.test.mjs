@@ -22,6 +22,12 @@ import { saveAudioFormat, loadAudioFormat, silentAdtsFrame } from "../src/audio-
 process.env.BRIDGE_STREAM_CONSUMER_LOG_MS = "0"; // no real HTTP at :1984 from the consumer probe
 const { createHttpHandler } = await import("../src/http-routes.mjs");
 
+const STEREO = { mpeg2: 0, profile: 1, rateIndex: 8, channels: 2 };
+const SILENCE = silentAdtsFrame(STEREO).toString("hex");
+const LIVE_FRAME = silentAdtsFrame(STEREO);
+LIVE_FRAME[2] |= 0x02; // ADTS private bit: distinguish the synthetic live frame from the primer.
+const MONO_FRAME = silentAdtsFrame({ ...STEREO, channels: 1 });
+
 /** Resolves once `cond()` holds, polling the event loop (fails the test after ~2s). */
 async function until(cond, what) {
   for (let i = 0; i < 200; i++) {
@@ -109,9 +115,9 @@ test("/audio serves the camera's aac-lc frames as ADTS, through live() and not o
     const p = pull(t);
     await until(() => t.handles.length === 1, "live() consumer attached");
     const h = t.handles[0];
-    h.emit("audio", { codec: "aac-lc", data: Buffer.from("fff1aa", "hex") });
-    h.emit("audio", { codec: "aac-lc", data: Buffer.from("fff1bb", "hex") });
-    await until(() => p.hex() === "fff1aafff1bb", "both frames delivered");
+    h.emit("audio", { codec: "aac-lc", data: LIVE_FRAME });
+    h.emit("audio", { codec: "aac-lc", data: silentAdtsFrame(STEREO) });
+    await until(() => p.hex() === LIVE_FRAME.toString("hex") + SILENCE, "both frames delivered");
     assert.equal(p.status, 200);
     assert.equal(p.type, "audio/aac");
     assert.equal(t.readableOpens, 0, "the video-only egress is not opened for audio");
@@ -142,13 +148,47 @@ test("a camera with no aac-lc audio answers 404, and the camera is not counted a
   }
 });
 
+test("a non-ADTS frame labelled aac-lc ends the primer and answers 404 on the next request", async () => {
+  const dir = tmpDir();
+  await saveAudioFormat(dir, "CAM1", STEREO);
+  const t = await setup({ dir });
+  try {
+    const invalid = { codec: "aac-lc", data: Buffer.alloc(16, 0x55) };
+    const primed = pull(t);
+    await until(() => primed.chunks.length > 0 && t.handles.length === 1, "silence before the first frame");
+    t.handles[0].emit("audio", invalid);
+    await within(primed.done, "the primed response to end");
+    assert.equal(primed.status, 200);
+    assert.equal(primed.hex().replaceAll(SILENCE, ""), "", "only silence was sent");
+    assert.equal(await loadAudioFormat(dir, "CAM1"), null);
+
+    const next = pull(t);
+    await until(() => t.handles.length === 2, "the next consumer to attach");
+    t.handles[1].emit("audio", invalid);
+    await until(() => next.status !== undefined, "a response to the first frame");
+    assert.equal(next.status, 404);
+    await within(next.done, "the 404 to end");
+    assert.match(Buffer.concat(next.chunks).toString(), /ADTS/);
+    assert.deepEqual(
+      t.handles.map((h) => h.stops),
+      [1, 1],
+    );
+    assert.deepEqual(t.failures, [], "no failure backoff");
+    assert.deepEqual(t.dropped, [], "video keeps its client");
+    assert.equal(t.state.streaming.has("CAM1"), false);
+  } finally {
+    await t.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the viewer leaving releases the live() consumer", async () => {
   const t = await setup();
   try {
     const p = pull(t);
     await until(() => t.handles.length === 1, "live() consumer attached");
     const h = t.handles[0];
-    h.emit("audio", { codec: "aac-lc", data: Buffer.from("fff1", "hex") });
+    h.emit("audio", { codec: "aac-lc", data: LIVE_FRAME });
     await until(() => p.chunks.length > 0, "first frame delivered");
     p.req.destroy();
     await until(() => h.stops === 1, "consumer stopped");
@@ -176,7 +216,7 @@ test("secondary audio forwards its advertised view and releases that consumer", 
     const p = pull(t, "?view=1");
     await until(() => t.handles.length === 1, "secondary audio attached");
     assert.equal(t.lastLiveOptions.view, 1);
-    t.handles[0].emit("audio", { codec: "aac-lc", data: Buffer.from("fff1aa", "hex") });
+    t.handles[0].emit("audio", { codec: "aac-lc", data: LIVE_FRAME });
     await until(() => p.chunks.length > 0, "secondary audio served");
     assert.equal(p.status, 200);
     p.req.destroy();
@@ -196,12 +236,6 @@ test("an unadvertised audio view stays a 404 without opening live media", async 
     await t.close();
   }
 });
-
-// A T8200's live audio: AAC-LC, 16 kHz, stereo (its first ADTS header on 17 Nov 2026, then frame bytes).
-const STEREO = { mpeg2: 0, profile: 1, rateIndex: 8, channels: 2 };
-const LIVE_FRAME = Buffer.from("fff16080181ffc211a", "hex");
-const MONO_FRAME = Buffer.from("fff16040181ffc211a", "hex");
-const SILENCE = silentAdtsFrame(STEREO).toString("hex");
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "audio-route-"));
@@ -320,7 +354,7 @@ test("Full HD audio forwards the selected output and optic and releases only its
     await until(() => t.handles.length === 1, "Full HD secondary audio attached");
     assert.equal(t.lastLiveOptions.view, 1);
     assert.equal(t.lastLiveOptions.outputResolution, "1080p");
-    t.handles[0].emit("audio", { codec: "aac-lc", data: Buffer.from("fff1aa", "hex") });
+    t.handles[0].emit("audio", { codec: "aac-lc", data: LIVE_FRAME });
     await until(() => p.chunks.length > 0, "Full HD secondary audio served");
     assert.equal(p.status, 200);
     p.req.destroy();
