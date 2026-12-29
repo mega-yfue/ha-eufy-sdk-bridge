@@ -38,17 +38,18 @@ export function createWarmup(ctx) {
   // EUFY_LOCAL_EVENT_REFRESH=0 (bridge #139): skip the HomeBase/local-storage P2P reads for an account
   // where they return nothing but still hammer the camera — the on-detection cover refresh, the startup
   // face-roster + last-event warm-ups, and the /event-image auto-heal. The push-thumbnail path
-  // (refreshStoredSnapshotFor), explicit /event-image force (forceRefreshEventImage) and live streaming
-  // are untouched.
+  // (refreshStoredSnapshotFor, which a detection still follows), explicit /event-image force
+  // (forceRefreshEventImage) and live streaming are untouched.
   const localEventRefresh = ctx.cfg?.localEventRefresh !== false; // EUFY_LOCAL_EVENT_REFRESH, from loadConfig().cfg
   const noop = () => {};
+  const pushThumbnailOnly = (sn) => onDetectionRefresh(sn, { localCover: false });
   const noopAsync = async () => {};
   return {
     warmFaceRoster: localEventRefresh ? warmFaceRoster : noopAsync,
     warmLastEventImages: localEventRefresh ? warmLastEventImages : noopAsync,
     refreshLastEventImageFor,
     refreshStoredSnapshotFor,
-    onDetectionRefresh: localEventRefresh ? onDetectionRefresh : noop,
+    onDetectionRefresh: localEventRefresh ? onDetectionRefresh : pushThumbnailOnly,
     forceRefreshEventImage,
     autoHealEventImage: localEventRefresh ? autoHealEventImage : noop,
     latestTriggerType,

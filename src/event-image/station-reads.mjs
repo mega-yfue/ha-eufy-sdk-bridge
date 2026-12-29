@@ -140,6 +140,9 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
   const latestInfoAskedAt = new Map();
   const LATEST_INFO_MAX_SILENT = 3;
   const LATEST_INFO_RETRY_MS = Number(process.env.EVENT_IMAGE_LATEST_INFO_RETRY_MS) || 10 * 60_000;
+  // Per device, the greatest recordTime() of any record a read has returned, with or without a crop. A
+  // latest-info entry carries no record_id or start_time (recordTime 0) and is not counted.
+  const newestRecordTs = new Map();
 
   const silenceGuard = createStationSilenceGuard({
     threshold: Number.isFinite(SILENT_READS) ? SILENT_READS : 3,
@@ -318,7 +321,16 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     if (chunk.length || (session.isConnected && !ctx.state.streaming?.size)) {
       await silenceGuard.noteRead(stationSn, { answered: chunk.length > 0, answeredBefore });
     }
-    return { ...coversOf(records), answered, notTaken };
+    const result = coversOf(records);
+    for (const [dsn, { maxTs }] of result.seen) {
+      if (maxTs > (newestRecordTs.get(dsn) ?? 0)) newestRecordTs.set(dsn, maxTs);
+    }
+    return { ...result, answered, notTaken };
+  }
+
+  /** The greatest recordTime() read so far for a device's records, or 0 when none has been read. */
+  function newestKnownRecord(sn) {
+    return newestRecordTs.get(sn) ?? 0;
   }
 
   /** {@link queryStationCovers} for a station whose direct read is skipped: latest-info alone, when due. */
@@ -363,5 +375,5 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     });
   }
 
-  return { queryStationCovers, noteFetched, latestTriggerType };
+  return { queryStationCovers, noteFetched, latestTriggerType, newestKnownRecord };
 }
