@@ -289,7 +289,7 @@ device's capabilities expose (e.g. `statusLed`, `nightVision`, guard-mode `mode`
 Invoke a capability **action** — a typed method that is not a scalar property, so `device.set` cannot
 reach it. `{ sn, action, args? }`, where `args` is the positional argument list. Only methods a
 capability surface exposes are reachable; today those surfaces are `smart_light`, `camera`, `lock`,
-`siren`, `ptz`, `smart_drop`, and on a RoboVac `vacuum_clean` and `locate`. _(Requires auth.)_
+`siren`, `ptz`, `smart_drop`, `doorbell`, and on a RoboVac `vacuum_clean` and `locate`. _(Requires auth.)_
 
 A **dotted** `action` walks a sub-API namespace: every segment before the last one hands back a
 namespace without acting (so it takes no arguments), and only the final segment receives `args`.
@@ -343,6 +343,44 @@ sent; the robot's new `activity` arrives with its next state report.
 // make it beep →
 { "id": 14, "cmd": "device.action", "sn": "EXAMPLE-VAC-0001", "action": "locate" }
 ```
+
+A doorbell whose summary `actions.doorbell` lists them takes the quick-response verbs. `quickResponses` (no args,
+optional `[{ "timeoutMs": 15000 }]`) asks the doorbell for the voice replies stored on it and answers them as a list;
+`playQuickResponse` with `[voiceId]` plays one at the visitor. List both before offering a control: the SDK installs
+`quickResponses` on every doorbell bound to a live client, but leaves `playQuickResponse` off the products that do
+not take it (T8223, T8224, T85V0, T85M0, T8530).
+
+```jsonc
+// list the stored responses →
+{ "id": 15, "cmd": "device.action", "sn": "EXAMPLE-DOORBELL-0001", "action": "quickResponses" }
+// ←
+{
+  "id": 15,
+  "ok": true,
+  "result": [
+    { "voiceId": 1, "name": "Please leave it at the door", "path": "/system/snd//QuickReply_1.snd", "custom": false },
+    { "voiceId": 101, "name": "Back in five", "path": "/user/quick_respone_diy//QuickReply_5.aac", "custom": true },
+  ],
+}
+// play one →
+{ "id": 16, "cmd": "device.action", "sn": "EXAMPLE-DOORBELL-0001", "action": "playQuickResponse", "args": [101] }
+// ←
+{ "id": 16, "ok": true, "result": null }
+```
+
+Each entry is `{ voiceId, name, path, custom }`: `voiceId` is what `playQuickResponse` takes, `name` is the label the
+app shows, `path` is the audio file on the doorbell, and `custom` is `true` for a response the owner recorded
+(`path` outside `/system/snd/`) and `false` for one eufy ships. Shipped responses have low ids and recorded ones
+usually 100 and up, but `custom` is read off the path, not the id. The list is asked over P2P and fails with a
+time-out after 15 s when the doorbell does not answer.
+
+The doorbell plays a response only while it is streaming, so `playQuickResponse` brings up a live stream, waits
+2.5 s for the doorbell to come live, sends the response (command 1706 carrying the voice id), waits 1.5 s and lets
+the stream go: allow several seconds for the reply, longer when a battery doorbell has to wake. It fails when no
+stream comes up rather than reporting a response that was never played. `ok: true` means the command was sent;
+the doorbell does not confirm playback. While a `/stream` for the doorbell is live, both verbs go through that
+stream's session, as PTZ commands do, and the play rides the stream already running instead of opening a second
+one.
 
 ### `device.reboot`
 
