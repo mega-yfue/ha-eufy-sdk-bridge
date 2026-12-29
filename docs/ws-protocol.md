@@ -133,6 +133,10 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
   go2rtc RTSP restream carries the camera's live audio and will answer RTSP `DESCRIBE` immediately.
   It is `false` otherwise. Devices with no live video omit it. A host that reads a battery camera's
   raw `/stream` feed, to avoid a late `DESCRIBE`, can use the restream instead when this is `true`.
+- `transcodeH264` (cameras/doorbells listed in `TRANSCODE_H264` only) is `{ width, maxrateKbps }`: the restream
+  converts the camera to H.264 at that width (`null` keeps the camera's size) and bitrate cap. The raw `/stream` feed
+  stays the camera's own codec; a host that reads it for live view can apply the same conversion, for players that
+  cannot decode H.265.
 - `streaming` (cameras/doorbells only) is `true` while a live P2P feed is actually open right now — the
   same signal the `streamState` event carries, so a frontend can seed a "Streaming" sensor from the list.
 - `power` (cameras/doorbells only) is `"battery"` or `"wired"`, decided the way the SDK decides it for its own
