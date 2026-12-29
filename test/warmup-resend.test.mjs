@@ -105,3 +105,34 @@ test("a resend that collides with another read is dropped instead of crashing", 
   await assert.doesNotReject(run(() => warm.refreshLastEventImageFor("CAM1"), 3000));
   assert.equal(hb3.reads, 1);
 });
+
+for (const failure of ["history", "latest-info", "image"]) {
+  test(`a failed ${failure} request releases its listener and allows the next cover read`, async () => {
+    const hb3 = fakeStation();
+    const warm = setup(hb3);
+    const { queryDatabase, requestImage } = hb3;
+    const other = () => {};
+    hb3.on("dbChunk", other);
+    hb3.on("image", other);
+    const disconnected = () => {
+      throw new Error("not connected");
+    };
+    if (failure === "history") hb3.busy = true;
+    if (failure === "image") hb3.requestImage = disconnected;
+    if (failure === "latest-info") {
+      hb3.queryDatabase = (_, { innerCmd }) => {
+        if (innerCmd === 10013) disconnected();
+      };
+    }
+
+    assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), false);
+    assert.deepEqual(hb3.listeners("dbChunk"), [other]);
+    assert.deepEqual(hb3.listeners("image"), [other]);
+
+    hb3.busy = false;
+    Object.assign(hb3, { queryDatabase, requestImage });
+    assert.equal(await run(() => warm.refreshLastEventImageFor("CAM1")), true);
+    assert.deepEqual(hb3.listeners("dbChunk"), [other]);
+    assert.deepEqual(hb3.listeners("image"), [other]);
+  });
+}

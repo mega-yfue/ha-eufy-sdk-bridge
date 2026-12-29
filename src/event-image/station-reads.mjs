@@ -180,14 +180,17 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     let chunk = "";
     const onChunk = ({ text }) => (chunk += text);
     session.on("dbChunk", onChunk);
-    latestInfoAskedAt.set(stationSn, Date.now());
-    session.queryDatabase("history_record_info", { accountId, innerCmd: 10013, channel: 0 });
     let obj;
-    for (let i = 0; i < 20 && !Array.isArray(obj?.data); i++) {
-      await sleep(200);
-      obj = firstJsonObject(chunk);
+    try {
+      latestInfoAskedAt.set(stationSn, Date.now());
+      session.queryDatabase("history_record_info", { accountId, innerCmd: 10013, channel: 0 });
+      for (let i = 0; i < 20 && !Array.isArray(obj?.data); i++) {
+        await sleep(200);
+        obj = firstJsonObject(chunk);
+      }
+    } finally {
+      session.off?.("dbChunk", onChunk);
     }
-    session.off?.("dbChunk", onChunk);
 
     const entries = Array.isArray(obj?.data) ? obj.data : undefined;
     if (!entries) {
@@ -252,34 +255,37 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     const send = () =>
       session.isConnected &&
       session.queryDatabase("history_record_info", { accountId, innerCmd: 10000, query: HISTORY_TABLE_QUERY });
-    send();
-    // The resend can land after this read has finished and the caller has released the DB lock, while the
-    // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
-    // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
-    // resend that still collides is dropped: it only repeats a read that is already in flight.
-    const resend = setTimeout(() => {
-      try {
-        send();
-      } catch (err) {
-        ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
-      }
-    }, 1500);
+    let parsed, resend;
+    try {
+      send();
+      // The resend can land after this read has finished and the caller has released the DB lock, while the
+      // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
+      // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
+      // resend that still collides is dropped: it only repeats a read that is already in flight.
+      resend = setTimeout(() => {
+        try {
+          send();
+        } catch (err) {
+          ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
+        }
+      }, 1500);
 
-    // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
-    // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
-    // returned nothing → "no local cover found" even though the cover existed. Exit as soon as we have a
-    // parseable object carrying `data[]`; give it up to ~14s (the resend lands at 1.5s).
-    let parsed;
-    for (let i = 0; i < 70; i++) {
-      await sleep(200);
-      const obj = firstJsonObject(chunk);
-      if (obj && Array.isArray(obj.data) && obj.data.length) {
-        parsed = obj;
-        break;
+      // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
+      // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
+      // returned nothing → "no local cover found" even though the cover existed. Exit as soon as we have a
+      // parseable object carrying `data[]`; give it up to ~14s (the resend lands at 1.5s).
+      for (let i = 0; i < 70; i++) {
+        await sleep(200);
+        const obj = firstJsonObject(chunk);
+        if (obj && Array.isArray(obj.data) && obj.data.length) {
+          parsed = obj;
+          break;
+        }
       }
+    } finally {
+      clearTimeout(resend);
+      session.off?.("dbChunk", onChunk);
     }
-    clearTimeout(resend);
-    session.off?.("dbChunk", onChunk);
 
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
     let received = `raw ${chunk.length}B received`;

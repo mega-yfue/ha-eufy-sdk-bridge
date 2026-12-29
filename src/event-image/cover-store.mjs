@@ -41,9 +41,12 @@ export function createCoverStore(ctx, { flags }) {
       else if (file === filePath && data) undecoded = Buffer.from(data);
     };
     session.on("image", onImage);
-    session.requestImage(filePath, { accountId });
-    for (let i = 0; i < 40 && !images.has(filePath); i++) await sleep(200);
-    session.off?.("image", onImage);
+    try {
+      session.requestImage(filePath, { accountId });
+      for (let i = 0; i < 40 && !images.has(filePath); i++) await sleep(200);
+    } finally {
+      session.off?.("image", onImage);
+    }
     if (!images.has(filePath) && undecoded) {
       const name = filePath.split("/").pop();
       const jpeg = await decodeV8Cover(undecoded, name);
