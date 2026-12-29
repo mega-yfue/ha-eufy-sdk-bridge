@@ -405,6 +405,26 @@ test("requests that waited on one failed login arm the backoff once", async () =
   }
 });
 
+test("a busy view leaves the shared client usable without retries or camera backoff", async () => {
+  const t = await setup();
+  try {
+    t.lease = t.makeClient();
+    const a = pull(t);
+    await until(() => t.feeds.length === 1, "first reader streaming");
+    t.openError = Object.assign(new Error("another view is in use"), { name: "StationStreamBusyError" });
+    const busy = await settled(pull(t));
+    assert.equal(busy.status, 503);
+    assert.equal(t.opens, 2, "only one attempt for the busy request");
+    assert.deepEqual(t.failures, []);
+    assert.equal(t.state.streaming.has("CAM1"), true);
+    a.req.destroy();
+    await until(() => !t.state.streaming.has("CAM1"), "first reader released");
+    assert.deepEqual(t.dropped, []);
+  } finally {
+    await t.close();
+  }
+});
+
 test("a failed open does not drop the client under a request still streaming on it", async () => {
   const t = await setup();
   try {

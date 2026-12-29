@@ -404,6 +404,9 @@ export function createStreamRoute(ctx, shared) {
           if (isNoAudioEvidence(e)) await forgetAudioFormat(eventImageDir, source.id);
           return fail(404, { error: e.message });
         }
+        // An incompatible viewer holds the source. Keep its session and let the next pull try as soon as it leaves.
+        if (e?.name === "StationStreamBusyError")
+          return fail(503, { error: "station is serving another camera or view" });
         // Our client was dropped (or the bridge is shutting down) before its login finished: nothing was
         // opened and the camera did not fail, so neither arm the backoff nor drop the client that replaced it.
         if (isSupersededStreamClient(e)) return fail(503, { error: String(e?.message ?? e) });
