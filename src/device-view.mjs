@@ -252,13 +252,19 @@ export function createDeviceView(ctx) {
 
   /**
    * The device's property manifest — the host-relevant half of each PropertySpec, so a frontend can
-   * build the right entity (writable bool → switch, enum → select, number → number, else sensor)
-   * without knowing eufy wire ids. Wire-only fields (paramType, decode, aliases) are omitted.
+   * build the right entity (enumValues → select or labelled sensor, writable bool → switch, number →
+   * number, else sensor) without knowing eufy wire ids. Wire-only fields (paramType, decode, aliases)
+   * are omitted.
+   *
+   * `type` is the raw wire type, kept as the SDK states it so a host can coerce a value it writes.
+   * `kind` is the presentation: every spec with a non-empty `enumValues` is a fixed choice and carries
+   * `kind: "enum"`, whatever its `type` (the SDK states some enums as type "number" or kind "scalar").
+   * A `bitfield` keeps its kind: its values name bits, not one choice.
    */
   function propertySpecs(dev) {
     const reported = (dev.properties ?? []).map((p) => ({
       name: p.name,
-      type: p.type, // "bool" | "number" | "string" | "enum"
+      type: p.type, // raw wire type: "bool" | "number" | "string" | "enum"
       unit: p.unit, // "%", "°C", "dBm", …
       kind: p.kind, // percent | celsius | dbm | seconds | …
       writable: p.writable, // a setter exists (device.set accepts it)
@@ -308,7 +314,13 @@ export function createDeviceView(ctx) {
     }
     // A HomeBase 3's storage figures, read by the bridge (station-storage.mjs).
     const storage = ctx.stationStorageSpecs?.(dev.sn, dev.describe?.().model) ?? [];
-    return [...reported, ...writeOnly, ...storage];
+    return [...reported, ...writeOnly, ...storage].map(enumKind);
+  }
+
+  /** A spec with a non-empty `enumValues` as `kind: "enum"`, unless it is a bitfield; every other field kept. */
+  function enumKind(spec) {
+    const fixedChoice = spec.enumValues && Object.keys(spec.enumValues).length > 0 && spec.kind !== "bitfield";
+    return fixedChoice && spec.kind !== "enum" ? { ...spec, kind: "enum" } : spec;
   }
 
   /** The summary's liveness facts for one SDK Device, read from state already held (no device traffic). */
