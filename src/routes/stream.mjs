@@ -29,7 +29,7 @@ export function createStreamRoute(ctx, shared) {
   const { cfg, eventImageDir } = ctx;
   const { openStreamClient, dropClient, deviceModel, mustSignInFirst } = shared;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = shared;
-  const { openFeeds, failedLeases, dropWhenIdle } = shared;
+  const { openFeeds, failedLeases, dropWhenIdle, stationCalls } = shared;
 
   // Ask go2rtc who is CONSUMING a stream (its remote address / user-agent / protocol) and log each — so
   // a stream that keeps opening "by itself" can be traced to the real viewer (an HA card, a recording,
@@ -118,7 +118,18 @@ export function createStreamRoute(ctx, shared) {
     void logStreamConsumers(name);
   }
 
-  return async function stream(req, res, { kind, sn, view, outputResolution, source, instant: allowInstant = true }) {
+  // The station live-call slot a request holds (see station-calls.mjs) lives in `call.release`. A request that
+  // ends up streaming hands it to its feed's cleanup; on every other way out it is released here.
+  return async function stream(req, res, route) {
+    const call = { release: null };
+    try {
+      return await serve(req, res, route, call);
+    } finally {
+      call.release?.();
+    }
+  };
+
+  async function serve(req, res, { kind, sn, view, outputResolution, source, instant: allowInstant = true }, call) {
     // `?instant=0` (the `<sn>_live` go2rtc stream, for recorders) waits for live video: no kept keyframe and no
     // stand-in, so a recording never starts on a frozen picture. go2rtc lists its consumers under `<sn>_live`.
     const go2rtcName = kind === "stream" && !allowInstant ? recorderStreamId(sn) : sn;
@@ -146,6 +157,28 @@ export function createStreamRoute(ctx, shared) {
     let gone = false;
     const onGone = () => (gone = true);
     res.once("close", onGone);
+    // STATION_LIVE_CALL_MAX: a station at its cap gets no further call. Wait briefly for one to end, before
+    // anything is sent, so a refusal is still a status code: go2rtc retries a source that fails to open ever
+    // more slowly, instead of every second. Requests sharing this camera's live source share its slot.
+    if (stationCalls) {
+      const key = `live:${source.id}`;
+      call.release = stationCalls.tryAcquire(sn, key);
+      if (!call.release && cfg.stationLiveCallWaitMs > 0) {
+        const { station, open, max } = stationCalls.usage(sn);
+        ctx.eventLog?.(
+          `/stream ${sn} → station ${station} has ${open}/${max} live calls open — waiting for one to end`,
+        );
+        call.release = await stationCalls.acquire(sn, key, cfg.stationLiveCallWaitMs);
+      }
+      if (!call.release) {
+        const { station, open, max } = stationCalls.usage(sn);
+        const error = `station ${station} is at its live-call cap (${open}/${max} open, STATION_LIVE_CALL_MAX) — retry when a stream ends`;
+        ctx.eventLog?.(`/stream ${sn} → 503 ${error}`);
+        res.off("close", onGone);
+        return json(res, 503, { error });
+      }
+      if (gone) return; // left while waiting for a slot
+    }
     // Instant start: answer now with the last live keyframe, repeated until the live feed takes over, so
     // the consumer's RTSP DESCRIBE does not time out while the camera wakes (see stream-primer.mjs).
     // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead, in the
@@ -294,6 +327,8 @@ export function createStreamRoute(ctx, shared) {
           }
         }
         ctx.noteStreamOpened?.(sn); // reachable again → clear any failure backoff
+        const releaseCall = call.release; // the slot now lives as long as this feed
+        call.release = null;
         let feeds = openFeeds.get(sn);
         if (!feeds) openFeeds.set(sn, (feeds = new Set()));
         // `peers` lets the idle sweep close every open request for this camera, not only this one.
@@ -335,6 +370,7 @@ export function createStreamRoute(ctx, shared) {
           // response instead, so go2rtc reconnects right away.
           if (!feed.readableEnded) res.destroy();
           feeds.delete(entry);
+          releaseCall?.();
           if (dropWhenIdle.has(lease) && ![...feeds].some((other) => other.lease === lease)) {
             dropWhenIdle.delete(lease);
             dropClient(sn, lease); // the open that failed on this client earlier — now nobody uses it
@@ -401,5 +437,5 @@ export function createStreamRoute(ctx, shared) {
         return fail(502, { error: reason });
       }
     }
-  };
+  }
 }

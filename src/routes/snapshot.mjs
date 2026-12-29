@@ -4,7 +4,7 @@ import { onBatteryPower } from "../power.mjs";
 import { cameraViews, cameraView } from "../camera-views.mjs";
 import { json } from "../http-util.mjs";
 
-export function createSnapshotRoute(ctx) {
+export function createSnapshotRoute(ctx, { stationCalls } = {}) {
   const { cfg, eufy, eventImageDir } = ctx;
   // A current still: a fresh live burst, falling back to the retained push thumbnail, and finally to
   // the copy /event-image persisted on disk. That last step matters on accounts whose pushes carry no
@@ -107,6 +107,19 @@ export function createSnapshotRoute(ctx) {
           why = "live burst disabled (SNAPSHOT_LIVE=0)";
         }
       }
+      // STATION_LIVE_CALL_MAX: a live burst is a call of its own (it runs on the control client, not on the
+      // camera's stream client), so it counts. A camera that is its own station streams on the control client
+      // too, and a burst there shares the running live source, so it shares the stream's slot.
+      let releaseCall;
+      if (wantLive && stationCalls) {
+        const ownStation = stationCalls.usage(sn).station === sn;
+        releaseCall = stationCalls.tryAcquire(sn, `${ownStation ? "live" : "still"}:${source.id}`);
+        if (!releaseCall) {
+          const { station, open, max } = stationCalls.usage(sn);
+          wantLive = false;
+          why = `station ${station} is at its live-call cap (${open}/${max} open, STATION_LIVE_CALL_MAX) — no live burst`;
+        }
+      }
       let jpeg;
       let fromLive = false;
       if (wantLive) {
@@ -121,6 +134,8 @@ export function createSnapshotRoute(ctx) {
           }
         } catch (e) {
           why = `live burst failed: ${e?.message ?? e}`;
+        } finally {
+          releaseCall?.();
         }
       } else if (await servePersisted(why)) {
         // No live burst wanted, and the disk copy holds the same picture the retained thumbnail would:
