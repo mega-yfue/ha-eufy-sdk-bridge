@@ -28,7 +28,7 @@ async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" });
   const state = createState();
   state.flags.ready = true;
-  const t = { state, talks: [], dropped: [] };
+  const t = { state, talks: [], dropped: [], events: [] };
 
   const camera = {
     ...(hasTalkback && {
@@ -63,7 +63,7 @@ async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
   const ctx = {
     ...config,
     state,
-    eventLog: () => {},
+    eventLog: (line) => void t.events.push(line),
     broadcast: () => {},
     noteStreamOpened: () => {},
     noteStreamFailure: () => {},
@@ -164,6 +164,7 @@ test("POST /talkback/:sn rejects non-aac-lc codecs with 415, stops talkback, and
   assert.equal(res.status, 415);
   const body = await res.json();
   assert.match(body.error, /aac-eld/);
+  assert.deepEqual(s.events, ["/talkback CAM1 refused: the camera plays aac-eld, the bridge sends aac-lc"]);
   assert.equal(s.talks.length, 1);
   assert.equal(s.talks[0].stops, 1);
   assert.deepEqual(s.dropped, ["CAM1"]);
