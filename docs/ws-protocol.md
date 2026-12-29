@@ -763,7 +763,8 @@ carries the camera's live audio and will answer RTSP `DESCRIBE` immediately. All
 - The generated go2rtc source includes the live `/audio` feed next to `/stream`. This bridge always
   writes that source; there is no environment variable that removes it.
 - `STREAM_INSTANT_START` is on, and the video primer applies to that view. Primers run for the primary
-  view only. The video side can answer at once when a keyframe is kept, or when `STREAM_PLACEHOLDER`
+  view only. The video side can answer at once when a keyframe is kept and is no older than
+  `STREAM_PRIMER_MAX_AGE_MS` (24 h by default), or when `STREAM_PLACEHOLDER`
   is on, the data directory can serve the stand-in picture, and the camera's model has a known codec
   (`src/camera-codecs.mjs`). A secondary `?view=` is never primed.
 - `/audio` answers at once. It does that once a primeable ADTS format has been saved for the source

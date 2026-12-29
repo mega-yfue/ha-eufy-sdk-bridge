@@ -140,6 +140,11 @@ export function loadConfig(env = process.env) {
     // Home Assistant's go2rtc, which waits a fixed 5 s for the RTSP DESCRIBE reply. Default on; 0 disables.
     streamInstantStart: env.STREAM_INSTANT_START == null ? true : truthy(env.STREAM_INSTANT_START),
     streamPrimerMs: positiveInt(env.STREAM_PRIMER_MS) ?? 500,
+    // A kept keyframe older than this (by its file's mtime) is not used to answer /stream at once: it would
+    // show a scene from days ago. The request then starts as if none were kept (the stand-in picture, or
+    // waiting for live video). Default 24 h; 0 = no limit.
+    streamPrimerMaxAgeMs:
+      env.STREAM_PRIMER_MAX_AGE_MS?.trim() === "0" ? 0 : (positiveInt(env.STREAM_PRIMER_MAX_AGE_MS) ?? 86_400_000),
     // A camera with no kept keyframe yet (never watched through this bridge) starts with a stand-in picture
     // instead (stream-placeholder.mjs), so its first live view does not time out either. Default on; 0 = off.
     streamPlaceholder: env.STREAM_PLACEHOLDER == null ? true : truthy(env.STREAM_PLACEHOLDER),

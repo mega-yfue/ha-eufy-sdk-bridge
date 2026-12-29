@@ -155,7 +155,12 @@ export function createStreamRoute(ctx, shared) {
     // Only the primary view: whether a secondary one exists is known once the camera answers, and that
     // answer must stay a 404 rather than a primed response.
     const instant = kind === "stream" && allowInstant && cfg.streamInstantStart && view === 0 && !outputResolution;
-    let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
+    // A kept keyframe past STREAM_PRIMER_MAX_AGE_MS counts as none: an old scene is worse than the stand-in.
+    const onStale = (ageMs) =>
+      ctx.eventLog?.(
+        `/stream ${sn} → last live picture not used: ${(ageMs / 3_600_000).toFixed(1)} h old, past STREAM_PRIMER_MAX_AGE_MS`,
+      );
+    let primer = instant ? await loadPrimer(eventImageDir, sn, { maxAgeMs: cfg.streamPrimerMaxAgeMs, onStale }) : null;
     if (!primer && instant && cfg.streamPlaceholder && eventImageDir) {
       const stand = placeholderFor(modelVideoCodec(await deviceModel(sn)));
       if (stand) primer = { ...stand, placeholder: true };

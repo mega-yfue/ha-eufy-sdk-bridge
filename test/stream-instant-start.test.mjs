@@ -318,6 +318,92 @@ test("loadPrimer ignores a missing file, a missing dir and bytes that are not a 
   }
 });
 
+test("loadPrimer skips a keyframe older than maxAgeMs and reports its age", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instant-start-age-"));
+  try {
+    const file = lastLiveKeyframeFile(dir, "CAM1");
+    fs.writeFileSync(file, KEYFRAME);
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(file, twoDaysAgo, twoDaysAgo);
+    const stale = [];
+    assert.equal(await loadPrimer(dir, "CAM1", { maxAgeMs: 86_400_000, onStale: (ms) => stale.push(ms) }), null);
+    assert.equal(stale.length, 1);
+    assert.ok(stale[0] >= 2 * 86_400_000 - 1000, "the age is the file's");
+    assert.ok((await loadPrimer(dir, "CAM1", { maxAgeMs: 3 * 86_400_000 })).au.equals(KEYFRAME), "within the limit");
+    assert.ok((await loadPrimer(dir, "CAM1", { maxAgeMs: 0 })).au.equals(KEYFRAME), "0 = no limit");
+    assert.ok((await loadPrimer(dir, "CAM1")).au.equals(KEYFRAME), "no limit unless asked");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Set the kept keyframe's mtime `ms` in the past. */
+function ageKeyframe(t, ms) {
+  const at = new Date(Date.now() - ms);
+  fs.utimesSync(lastLiveKeyframeFile(t.dir, "CAM1"), at, at);
+}
+
+test("a kept keyframe past STREAM_PRIMER_MAX_AGE_MS does not answer /stream: it waits for live video", async () => {
+  const t = await setup({ env: { STREAM_PRIMER_MAX_AGE_MS: "3600000" } });
+  try {
+    ageKeyframe(t, 2 * 86_400_000);
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t);
+    await until(() => t.opens === 1, "open in progress");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(p.status, undefined, "no answer with a two-day-old picture");
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("x"));
+    const out = await p.done;
+    assert.equal(out.bytes().toString(), "x");
+    assert.ok(
+      t.log.some((l) => l.includes("last live picture not used") && l.includes("STREAM_PRIMER_MAX_AGE_MS")),
+      "logged",
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+test("a kept keyframe past STREAM_PRIMER_MAX_AGE_MS gives way to the stand-in picture where there is one", async () => {
+  const t = await setup({ model: "T8410", env: { STREAM_PLACEHOLDER: "1", STREAM_PRIMER_MAX_AGE_MS: "3600000" } });
+  try {
+    ageKeyframe(t, 2 * 86_400_000);
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t);
+    await until(() => p.bytes().length >= PLACEHOLDER_KEYFRAME.length, "the stand-in sent");
+    assert.ok(p.bytes().subarray(0, PLACEHOLDER_KEYFRAME.length).equals(PLACEHOLDER_KEYFRAME));
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("live"));
+    await p.done;
+  } finally {
+    await t.close();
+  }
+});
+
+test("a kept keyframe within STREAM_PRIMER_MAX_AGE_MS, or with the limit off, still answers at once", async () => {
+  for (const env of [{ STREAM_PRIMER_MAX_AGE_MS: "86400000" }, { STREAM_PRIMER_MAX_AGE_MS: "0" }]) {
+    const t = await setup({ env });
+    try {
+      ageKeyframe(t, env.STREAM_PRIMER_MAX_AGE_MS === "0" ? 30 * 86_400_000 : 3_600_000);
+      let release;
+      t.gate = new Promise((r) => (release = r));
+      const p = pull(t);
+      await until(() => leadingKeyframes(p.bytes()) >= 1, "primed with the kept keyframe");
+      release();
+      await until(() => t.feeds.length === 1, "live feed opened");
+      t.feeds[0].end(Buffer.from("live"));
+      await p.done;
+    } finally {
+      await t.close();
+    }
+  }
+});
+
 test("stream clients log the P2P transport under BRIDGE_DEBUG_P2P", () => {
   const off = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" });
   assert.equal(streamClientOptions(off.cfg).logger, undefined);

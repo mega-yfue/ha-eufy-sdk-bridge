@@ -21,7 +21,7 @@ import { loadPrimer } from "./stream-primer.mjs";
  * RTSP DESCRIBE immediately. False in every other case.
  *
  * Video answers at once for the primary view when instant start is on and either a
- * keyframe is kept or the stand-in picture is enabled (`STREAM_PLACEHOLDER`) with a
+ * keyframe is kept (no older than `STREAM_PRIMER_MAX_AGE_MS`) or the stand-in picture is enabled (`STREAM_PLACEHOLDER`) with a
  * data directory to serve it from and `model`'s codec is listed in camera-codecs.mjs
  * (/stream sends no stand-in to any other model). Audio answers at once only with a saved, primeable
  * ADTS format for that source (`last-audio-<id>.json`); there is no silence stand-in.
@@ -38,7 +38,8 @@ export async function restreamAudioForView(cfg, dir, sn, view, model) {
   if (!restreamCarriesLiveAudio(cfg, sn) || !cfg?.streamInstantStart || view !== 0) return false;
   const id = cameraView(sn, view).id;
   const videoReady =
-    Boolean(await loadPrimer(dir, id)) || Boolean(cfg.streamPlaceholder && dir && modelVideoCodec(model));
+    Boolean(await loadPrimer(dir, id, { maxAgeMs: cfg.streamPrimerMaxAgeMs })) ||
+    Boolean(cfg.streamPlaceholder && dir && modelVideoCodec(model));
   if (!videoReady) return false;
   return (await loadAudioFormat(dir, id)) != null;
 }

@@ -113,6 +113,13 @@ test("STREAM_BATTERY_MAX_MS: a malformed value keeps the safety cap, 0 removes i
   assert.equal(loadConfig({ ...base, STREAM_BATTERY_MAX_MS: "-1" }).cfg.streamBatteryMaxMs, 600_000);
 });
 
+test("STREAM_PRIMER_MAX_AGE_MS: 24 h by default, 0 removes the limit, a malformed value keeps the default", () => {
+  assert.equal(loadConfig(base).cfg.streamPrimerMaxAgeMs, 86_400_000);
+  assert.equal(loadConfig({ ...base, STREAM_PRIMER_MAX_AGE_MS: "3600000" }).cfg.streamPrimerMaxAgeMs, 3_600_000);
+  assert.equal(loadConfig({ ...base, STREAM_PRIMER_MAX_AGE_MS: "0" }).cfg.streamPrimerMaxAgeMs, 0);
+  assert.equal(loadConfig({ ...base, STREAM_PRIMER_MAX_AGE_MS: "a day" }).cfg.streamPrimerMaxAgeMs, 86_400_000);
+});
+
 test("EUFY_VAULT_PASSWORD is read when set and absent otherwise", () => {
   assert.equal(loadConfig(base).cfg.vaultPassword, undefined);
   assert.equal(loadConfig({ ...base, EUFY_VAULT_PASSWORD: "" }).cfg.vaultPassword, undefined);
