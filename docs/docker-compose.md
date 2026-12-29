@@ -86,6 +86,13 @@ docker compose up -d
 
 Point the integration at this host's IP and `BRIDGE_PORT`.
 
+**Recording:** point a recorder (ffmpeg, Home Assistant's `camera.record`, Frigate) at
+`rtsp://<host>:8554/<sn>_live` rather than `rtsp://<host>:8554/<sn>`. With `STREAM_INSTANT_START` on, `<sn>`
+starts with the last live picture or a "waking up" stand-in until the camera's video arrives, which a
+recording of a cold battery camera would keep as several seconds of frozen picture. `<sn>_live` waits for
+live video instead, with the same audio and no talk backchannel. Live views stay on `<sn>`. Primary view
+only; see [recorder stream](./ws-protocol.md#recorder-stream-sn_live).
+
 ---
 
 ## Configuration reference

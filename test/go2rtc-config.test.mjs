@@ -275,3 +275,46 @@ test("go2rtc config includes the backchannel source only for talkback-capable ca
   assert.ok(!streams.TALKCAM_view_1.some((s) => s.includes("#backchannel=1")));
   assert.ok(!streams.SILENTCAM.some((s) => s.includes("#backchannel=1")));
 });
+
+// `<sn>_live` is for recorders: the same video and audio as `<sn>`, but `/stream?instant=0` waits for live
+// video, so a clip does not start with seconds of the kept keyframe or the "waking up" stand-in.
+test("each camera gets a <sn>_live recorder stream: same input hints and audio, ?instant=0, no backchannel", async () => {
+  const { yaml } = await generate({}, [
+    {
+      sn: "DOOR",
+      model: "T8170",
+      stream: "/stream/DOOR",
+      canTalk: true,
+      views: [
+        { view: 0, id: "DOOR", stream: "/stream/DOOR" },
+        { view: 1, id: "DOOR_view_1", stream: "/stream/DOOR?view=1" },
+      ],
+    },
+  ]);
+  const { streams } = parse(yaml);
+  assert.deepEqual(streams.DOOR_live, [
+    "ffmpeg:http://127.0.0.1:3000/stream/DOOR?instant=0#video=copy#async#input=eufy_hevc",
+    "http://127.0.0.1:3000/audio/DOOR",
+    "ffmpeg:DOOR_live#audio=opus#raw=eufy_audio_timestamps",
+  ]);
+  // The primary stream is unchanged, talk backchannel included.
+  assert.equal(streams.DOOR[0], "ffmpeg:http://127.0.0.1:3000/stream/DOOR#video=copy#async#input=eufy_hevc");
+  assert.equal(streams.DOOR.length, 4);
+  assert.ok(streams.DOOR[3].includes("/talkback/DOOR#backchannel=1"));
+  // Instant start applies to the primary view only, so a secondary view gets no variant.
+  assert.deepEqual(
+    Object.keys(streams).filter((name) => name.endsWith("_live")),
+    ["DOOR_live"],
+  );
+});
+
+test("the recorder stream follows transcoding and NO_AUDIO like the primary stream", async () => {
+  const { streams } = parse(
+    (await generate({ transcodeH264: ["CAM1"], transcodeWidth: 1280, noAudio: ["CAM1"] })).yaml,
+  );
+  assert.deepEqual(streams.CAM1_live, [
+    `ffmpeg:http://127.0.0.1:3000/stream/CAM1?instant=0#video=h264#width=1280#height=-2${CAP}#async`,
+  ]);
+  assert.equal(streams.CAM2_live.length, 3);
+  assert.equal(streams.CAM2_live[0], "ffmpeg:http://127.0.0.1:3000/stream/CAM2?instant=0#video=copy#async");
+});

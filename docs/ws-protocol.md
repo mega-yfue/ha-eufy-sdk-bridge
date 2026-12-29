@@ -622,7 +622,7 @@ optic too. Event thumbnails remain per physical device.
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GET /healthz`          | `{ ok, schemaVersion, bridgeId, auth: { state }, streaming: [sn,…] }` — always available (even before auth)                                                                                                                                                                                                                                                                                                                          |
 | `GET /snapshot/<sn>`    | a JPEG still (`image/jpeg`). _Requires auth._                                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /stream/<sn>`      | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. _Requires auth._                                                                                                                                                                                                                                                                                                                                          |
+| `GET /stream/<sn>`      | live Annex-B H.264/H.265 (`application/octet-stream`) — what go2rtc pulls. `?instant=0` waits for live video (no kept keyframe, no stand-in), see [recorder stream](#recorder-stream-sn_live). _Requires auth._                                                                                                                                                                                                                      |
 | `GET /audio/<sn>`       | live ADTS AAC-LC (`audio/aac`); `?view=` selects the same advertised optic as video. No supported audio returns 404.                                                                                                                                                                                                                                                                                                                 |
 | `POST /talkback/<sn>`   | stream ADTS AAC-LC (`16 kHz`) from the request body to the camera's speaker (`cam.talkback()`). **Loopback only** (`127.0.0.1` / `::1`; non-loopback returns `403`) — requires the bundled go2rtc `#backchannel=1` producer (an external go2rtc connects from a non-loopback address and receives `403`). Returns `404` when the device has no `talkback` surface, and `200 { ok: true }` once the stream finishes. _Requires auth._ |
 | `GET /clip/<sn>`        | the latest detection's HomeBase 2 recording (`video/mp4`). _Requires auth._                                                                                                                                                                                                                                                                                                                                                          |
@@ -633,8 +633,35 @@ optic too. Event thumbnails remain per physical device.
 after that point (the camera cannot be reached, it has no live video) can no longer be a status code or
 a JSON error: the bridge ends the connection instead, and go2rtc reconnects. A direct `/stream` consumer
 must treat a connection that ends early as that failure. Set `STREAM_INSTANT_START=0` to get the status
-codes back. A failure backoff (`503`), an idle suspension (`503`) and a secondary `?view=` are never primed,
-so they keep their status codes.
+codes back. A failure backoff (`503`), an idle suspension (`503`), a secondary `?view=` and `?instant=0`
+are never primed, so they keep their status codes.
+
+### Recorder stream (`<sn>_live`)
+
+`GET /stream/<sn>?instant=0` skips instant start for that request only: no kept keyframe, no stand-in
+picture. The response starts with the camera's live video, after the camera has woken. Everything else
+is the same as a request without the flag: the failure backoff, the idle suspension, the open attempts
+(`STREAM_OPEN_ATTEMPTS`; the longer `STREAM_OPEN_BUDGET_MS` applies only to a primed request), the battery
+budget and the live audio format it learns. `?instant=1`, or no flag, is the default behaviour. Any other
+value, an empty one, or the flag given twice answers `400`.
+
+The generated go2rtc config has a second stream per camera, `<sn>_live`, whose video source is
+`/stream/<sn>?instant=0`. Its input-format hint, `TRANSCODE_H264` handling and audio sources (`/audio/<sn>`
+and an Opus loopback of `<sn>_live`) match `<sn>`, so a recording keeps its sound. It has no talk
+backchannel. Use it for recorders:
+
+```
+rtsp://<BRIDGE_SELF_HOST>:<GO2RTC_RTSP_PORT>/<sn>_live
+```
+
+A live view (Home Assistant's player, WebRTC) should stay on `<sn>`. Its RTSP client waits a fixed 5 s for
+`DESCRIBE`, and only the primed `<sn>` answers in time for a sleeping battery camera. `<sn>_live` answers
+once live video flows, so it suits a consumer that waits longer for `DESCRIBE`; a recorder with its own RTSP
+timeout needs it set above the camera's wake time (6–20 s on a battery camera, longer on 4G). On a
+camera that is already streaming, both answer at once. Only the primary view has a `<sn>_live` stream:
+instant start never applies to a secondary view or an output size, so `<sn>_view_<n>` and
+`<sn>_output_<size>` already wait for live video. A camera removed by `deviceRemoved` loses its `<sn>_live`
+stream with the others. `stream.start` still returns the `<sn>` URLs.
 
 **`/audio` is primed the same way** once the bridge has heard the camera's live audio, on `/audio` or as the
 first audio frame of a primary `/stream` opened through `live()`: it answers `200` at once with silence in
