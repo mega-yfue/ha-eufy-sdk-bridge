@@ -108,11 +108,13 @@ export function createSnapshotRoute(ctx) {
         }
       }
       let jpeg;
+      let fromLive = false;
       if (wantLive) {
         try {
           ({ jpeg } = await cam.snapshotLive(
             view === 0 && !outputResolution ? undefined : { view, ...(outputResolution ? { outputResolution } : {}) },
           ));
+          fromLive = Boolean(jpeg);
           if (!jpeg) {
             if (snapshotMode === "live") why = "live burst produced no usable image";
             else if (snapshotMode === "auto") why = "mode=auto live burst produced no usable image";
@@ -135,7 +137,10 @@ export function createSnapshotRoute(ctx) {
         }
       }
       if (jpeg) {
-        if (view !== 0) {
+        // A secondary optic's picture is always kept. A primary one from a live burst is kept when the caller asked
+        // for one (mode=live), so a scheduled live request refreshes the still every stored fetch serves in between;
+        // a burst taken on every refresh of a mains camera is not written each time.
+        if (view !== 0 || (fromLive && snapshotMode === "live")) {
           await fs.promises.writeFile(candidates[0].file, jpeg).catch(() => {});
         }
         res.writeHead(200, { "content-type": "image/jpeg", "content-length": jpeg.length });

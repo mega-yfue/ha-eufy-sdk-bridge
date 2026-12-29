@@ -754,7 +754,10 @@ the automatic battery-capability policy, `?mode=stored` to avoid live acquisitio
 persisted imagery, or `?mode=live` to attempt live acquisition first while retaining stored/persisted
 fallback behavior. The mode applies only to that request and does not modify `SNAPSHOT_LIVE` or other
 bridge configuration. `mode=live` is an acquisition preference, not a guarantee that the returned
-JPEG came from the live attempt. `?mode=screen` answers with the **last screen** — the last picture
+JPEG came from the live attempt. A picture a `?mode=live` request takes live is kept as the camera's last
+live picture, so one scheduled `?mode=live` request (an automation calling it hourly, say) refreshes the still that
+`?mode=stored` and the default policy serve in between, without waking a battery camera on every fetch.
+`?mode=screen` answers with the **last screen** — the last picture
 someone watched live (`GET /last-screen/<sn>`) — even when a later event thumbnail exists, never waking
 the camera; a camera never watched falls back to the newest picture on disk, and 404 when there is none.
 Invalid, empty, or duplicate `mode` parameters return HTTP 400.
