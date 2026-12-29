@@ -140,6 +140,11 @@ export function loadConfig(env = process.env) {
     // Home Assistant's go2rtc, which waits a fixed 5 s for the RTSP DESCRIBE reply. Default on; 0 disables.
     streamInstantStart: env.STREAM_INSTANT_START == null ? true : truthy(env.STREAM_INSTANT_START),
     streamPrimerMs: positiveInt(env.STREAM_PRIMER_MS) ?? 500,
+    // A kept keyframe older than this (by its file's mtime) is not used to answer /stream at once: it would
+    // show a scene from days ago. The request then starts as if none were kept (the stand-in picture, or
+    // waiting for live video). Default 24 h; 0 = no limit.
+    streamPrimerMaxAgeMs:
+      env.STREAM_PRIMER_MAX_AGE_MS?.trim() === "0" ? 0 : (positiveInt(env.STREAM_PRIMER_MAX_AGE_MS) ?? 86_400_000),
     // A camera with no kept keyframe yet (never watched through this bridge) starts with a stand-in picture
     // instead (stream-placeholder.mjs), so its first live view does not time out either. Default on; 0 = off.
     streamPlaceholder: env.STREAM_PLACEHOLDER == null ? true : truthy(env.STREAM_PLACEHOLDER),
@@ -152,6 +157,15 @@ export function loadConfig(env = process.env) {
     // the consumer keeps watching the kept picture meanwhile. Default 90s; 1 = attempts only.
     streamOpenBudgetMs: positiveInt(env.STREAM_OPEN_BUDGET_MS) ?? 90_000,
     streamOpenRetryPauseMs: positiveInt(env.STREAM_OPEN_RETRY_PAUSE_MS) ?? 1000, // between budget retries
+    // The most live calls the bridge holds open to one station (an NVR or HomeBase) at once: /stream and /audio
+    // feeds, and /snapshot live bursts. Such a station serves only a few (a T8N00 four); past that its calls fail
+    // or decode corrupted. At the cap a /snapshot answers from disk, and a /stream waits STATION_LIVE_CALL_WAIT_MS
+    // for a slot, then 503s (see station-calls.mjs). Default 0 = no cap.
+    stationLiveCallMax: positiveInt(env.STATION_LIVE_CALL_MAX) ?? 0,
+    // How long a /stream at the cap waits for a slot. Short: the consumer waits only 5 s for DESCRIBE, and the
+    // primer that answers it starts after the wait. Default 2 s; 0 = refuse at once.
+    stationLiveCallWaitMs:
+      env.STATION_LIVE_CALL_WAIT_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_LIVE_CALL_WAIT_MS) ?? 2000),
     // Cameras whose live feed go2rtc converts to H.264 instead of passing through, by serial. For an
     // H.265 camera (a SoloCam S340; a camera with "High compression encoding" on) watched where H.265
     // does not play: over WebRTC, desktop Chrome receives the stream and decodes no frame, and a Raspberry

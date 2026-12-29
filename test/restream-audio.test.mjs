@@ -165,6 +165,26 @@ test("restreamAudio stays false for a never-watched model with no known codec, w
   }
 });
 
+test("restreamAudio counts a kept keyframe past STREAM_PRIMER_MAX_AGE_MS as none, as /stream does", async () => {
+  const dir = tmpDir();
+  try {
+    await saveAudioFormat(dir, "CAM1", FORMAT);
+    const file = lastLiveKeyframeFile(dir, "CAM1");
+    await fs.promises.writeFile(file, KEYFRAME);
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(file, twoDaysAgo, twoDaysAgo);
+    const cfg = { streamPlaceholder: false, streamPrimerMaxAgeMs: 86_400_000 };
+    const stale = await viewOf(dir, cameraDevice("CAM1"), cfg).describeDevice("CAM1");
+    assert.equal(stale.restreamAudio, false);
+    const unlimited = await viewOf(dir, cameraDevice("CAM1"), { ...cfg, streamPrimerMaxAgeMs: 0 }).describeDevice(
+      "CAM1",
+    );
+    assert.equal(unlimited.restreamAudio, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a device with no live video omits restreamAudio", async () => {
   const dir = tmpDir();
   try {

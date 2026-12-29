@@ -715,8 +715,20 @@ optic too. Event thumbnails remain per physical device.
 after that point (the camera cannot be reached, it has no live video) can no longer be a status code or
 a JSON error: the bridge ends the connection instead, and go2rtc reconnects. A direct `/stream` consumer
 must treat a connection that ends early as that failure. Set `STREAM_INSTANT_START=0` to get the status
-codes back. A failure backoff (`503`), an idle suspension (`503`), a secondary `?view=` and `?instant=0`
-are never primed, so they keep their status codes.
+codes back. A failure backoff (`503`), an idle suspension (`503`), the station call cap (`503`, below),
+a secondary `?view=` and `?instant=0` are never primed, so they keep their status codes.
+
+**Station call cap.** With `STATION_LIVE_CALL_MAX` set, the bridge holds at most that many live calls
+open to one station (an NVR or HomeBase) at once. It counts `/stream` and `/audio` feeds and `/snapshot`
+live bursts; requests that share one camera's live source share one call. At the cap:
+
+- `/stream` and `/audio` wait up to `STATION_LIVE_CALL_WAIT_MS` for a call to end, before sending
+  anything, then answer `503` with an `error` that names the station and its `<open>/<max>` calls.
+  The camera is not touched.
+- `/snapshot` takes no live burst and answers like a request that wants none: the newest picture on
+  disk, else the retained thumbnail, else `404`. It does not fail because of the cap.
+
+Unset (`0`, the default), nothing is capped.
 
 ### Recorder stream (`<sn>_live`)
 
@@ -763,7 +775,8 @@ carries the camera's live audio and will answer RTSP `DESCRIBE` immediately. All
 - The generated go2rtc source includes the live `/audio` feed next to `/stream`. This bridge always
   writes that source; there is no environment variable that removes it.
 - `STREAM_INSTANT_START` is on, and the video primer applies to that view. Primers run for the primary
-  view only. The video side can answer at once when a keyframe is kept, or when `STREAM_PLACEHOLDER`
+  view only. The video side can answer at once when a keyframe is kept and is no older than
+  `STREAM_PRIMER_MAX_AGE_MS` (24 h by default), or when `STREAM_PLACEHOLDER`
   is on, the data directory can serve the stand-in picture, and the camera's model has a known codec
   (`src/camera-codecs.mjs`). A secondary `?view=` is never primed.
 - `/audio` answers at once. It does that once a primeable ADTS format has been saved for the source
