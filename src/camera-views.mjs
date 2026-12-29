@@ -3,6 +3,11 @@ export function cameraViews(camera) {
   return camera?.views?.() ?? [0];
 }
 
+/** The go2rtc stream for recorders: the primary view's video without the instant-start stand-in. */
+export function recorderStreamId(sn) {
+  return `${sn}_live`;
+}
+
 /** The primary source retains its serial and paths; additional views have stable source identifiers. */
 export function cameraView(sn, view = 0, outputResolution) {
   const params = new URLSearchParams();
@@ -50,4 +55,16 @@ export function requestedView(params) {
     throw new RangeError("view must be specified once as a non-negative safe integer");
   }
   return Number(values[0]);
+}
+
+/**
+ * Whether a /stream request may start with the instant-start stand-in (kept keyframe or placeholder).
+ * Omitted means yes; `instant=0` waits for live video, which is what the `<sn>_live` restream asks for.
+ */
+export function requestedInstant(params) {
+  const values = params.getAll("instant");
+  if (!values.length) return true;
+  if (values.length !== 1 || (values[0] !== "0" && values[0] !== "1"))
+    throw new RangeError("instant must be specified once as 0 or 1");
+  return values[0] === "1";
 }

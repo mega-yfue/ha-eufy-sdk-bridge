@@ -18,7 +18,7 @@ import {
   describeAdtsFormat,
 } from "../audio-primer.mjs";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews } from "../camera-views.mjs";
+import { cameraViews, recorderStreamId } from "../camera-views.mjs";
 import { json, isUnreachable, firstChunk } from "../http-util.mjs";
 
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
@@ -79,7 +79,8 @@ export function createStreamRoute(ctx, shared) {
 
   // A battery camera's stream reached its budget (see live-feed.mjs): keep it going while someone still
   // watches, up to STREAM_BATTERY_MAX_MS. Not extending lets the SDK stop the stream after its grace.
-  async function onStreamBudget(sn, notice, res) {
+  // `name` is the go2rtc stream the request serves: `<sn>`, or `<sn>_live` for a request without instant start.
+  async function onStreamBudget(sn, notice, res, name = sn) {
     if (res.destroyed) return; // this viewer left; another request on the same camera may still extend
     const starts = [...(openFeeds.get(sn) ?? [])].map((e) => e.startedAt);
     const streamedMs = starts.length ? Date.now() - Math.min(...starts) : 0;
@@ -90,7 +91,7 @@ export function createStreamRoute(ctx, shared) {
       );
       return;
     }
-    const consumers = await go2rtcConsumerCount(sn);
+    const consumers = await go2rtcConsumerCount(name);
     if (consumers === 0) {
       ctx.eventLog?.(`/stream ${sn} → battery budget not extended: go2rtc lists no viewer`);
       return;
@@ -105,19 +106,23 @@ export function createStreamRoute(ctx, shared) {
   // Log every /stream request's IMMEDIATE requester (IP + UA). Normally that's go2rtc's own ffmpeg on
   // localhost; anything else means something is pulling the bridge feed directly — itself a finding.
   // Then (throttled) ask go2rtc who the real consumer is.
-  function noteStreamRequest(sn, req) {
+  function noteStreamRequest(sn, req, name = sn) {
     const ip = req.socket?.remoteAddress ?? "?";
     const ua = req.headers["user-agent"] ?? "";
-    ctx.eventLog?.(`/stream ${sn} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
+    const label = name === sn ? sn : `${sn} (${name})`;
+    ctx.eventLog?.(`/stream ${label} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
     if (!STREAM_CONSUMER_LOG_MS) return;
     const now = Date.now();
-    if (now - (lastConsumerLog.get(sn) ?? 0) < STREAM_CONSUMER_LOG_MS) return;
-    lastConsumerLog.set(sn, now);
-    void logStreamConsumers(sn);
+    if (now - (lastConsumerLog.get(name) ?? 0) < STREAM_CONSUMER_LOG_MS) return;
+    lastConsumerLog.set(name, now);
+    void logStreamConsumers(name);
   }
 
-  return async function stream(req, res, { kind, sn, view, outputResolution, source }) {
-    noteStreamRequest(sn, req); // trace who is pulling this stream (incl. go2rtc's real consumers)
+  return async function stream(req, res, { kind, sn, view, outputResolution, source, instant: allowInstant = true }) {
+    // `?instant=0` (the `<sn>_live` go2rtc stream, for recorders) waits for live video: no kept keyframe and no
+    // stand-in, so a recording never starts on a frozen picture. go2rtc lists its consumers under `<sn>_live`.
+    const go2rtcName = kind === "stream" && !allowInstant ? recorderStreamId(sn) : sn;
+    noteStreamRequest(sn, req, go2rtcName); // trace who is pulling this stream (incl. go2rtc's real consumers)
     if (cfg.streamIdleMs) lastPullAttempt.set(sn, Date.now()); // consumer is asking (watched vs. gone)
     // Idle-suspended: no detection recently, so don't reopen the P2P session. go2rtc's ffmpeg source
     // retries into this until a detection or the consumer giving up lifts it (see streamIdleTick).
@@ -146,7 +151,7 @@ export function createStreamRoute(ctx, shared) {
     // track in another codec. Only where live keyframes are kept, so the next start has the real picture.
     // Only the primary view: whether a secondary one exists is known once the camera answers, and that
     // answer must stay a 404 rather than a primed response.
-    const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
+    const instant = kind === "stream" && allowInstant && cfg.streamInstantStart && view === 0 && !outputResolution;
     let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
     if (!primer && instant && cfg.streamPlaceholder && eventImageDir) {
       const stand = placeholderFor(modelVideoCodec(await deviceModel(sn)));
@@ -224,7 +229,7 @@ export function createStreamRoute(ctx, shared) {
           kind === "audio"
             ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
             : liveFeedOpener(cam, {
-                ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : {}),
+                ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res, go2rtcName) } : {}),
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });
         if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });

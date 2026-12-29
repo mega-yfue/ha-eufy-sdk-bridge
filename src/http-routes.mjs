@@ -3,7 +3,7 @@
 // camera, disconnecting is what stops it, so there's no "is it streaming" flag to drift. Returns the
 // request handler; server.mjs wraps it in http.createServer.
 // The routes themselves live in routes/; this module parses the URL once and dispatches.
-import { cameraView, requestedView, requestedOutputResolution } from "./camera-views.mjs";
+import { cameraView, requestedView, requestedOutputResolution, requestedInstant } from "./camera-views.mjs";
 import { json, html, statusPage } from "./http-util.mjs";
 import { createStreamClients } from "./routes/stream-clients.mjs";
 import { createTalkbackRoute } from "./routes/talkback.mjs";
@@ -90,16 +90,18 @@ export function createHttpHandler(ctx) {
 
     let view = 0;
     let outputResolution;
+    let instant = true;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {
       try {
         view = requestedView(url.searchParams);
         outputResolution = requestedOutputResolution(url.searchParams);
+        if (kind === "stream") instant = requestedInstant(url.searchParams);
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
     }
     const source = cameraView(sn, view, outputResolution);
-    const route = { url, kind, sn, view, outputResolution, source };
+    const route = { url, kind, sn, view, outputResolution, source, instant };
 
     if (kind === "snapshot" && sn) return snapshot(req, res, route);
     if (kind === "last-screen" && sn) return media.lastScreen(req, res, route);

@@ -43,6 +43,14 @@ It is false otherwise, including before any live audio has been heard and on eve
 is no environment variable for the field. See
 [`restreamAudio`](./docs/ws-protocol.md#restreamaudio).
 
+**Recording a camera:** point a recorder (ffmpeg, Home Assistant's `camera.record`, Frigate) at
+`rtsp://<host>:8554/<sn>_live`, not at `rtsp://<host>:8554/<sn>`. With instant start on, `<sn>` begins with
+the last live picture (or a "waking up" stand-in) repeated until the camera's video arrives, so a recording
+of a cold battery camera would start with several seconds of frozen picture. `<sn>_live` pulls
+`/stream/<sn>?instant=0`, which waits for live video instead; it carries the same audio and has no talk
+backchannel. It exists for the primary view only. See
+[recorder stream](./docs/ws-protocol.md#recorder-stream-sn_live).
+
 ## Run it
 
 Pull the published image and run it (bundles the SDK + go2rtc):

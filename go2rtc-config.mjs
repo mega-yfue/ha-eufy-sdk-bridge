@@ -10,6 +10,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { modelVideoCodec } from "./src/camera-codecs.mjs";
+import { recorderStreamId } from "./src/camera-views.mjs";
 
 // A device that carries live video: a describeDevice() summary with a `stream` path (capabilities
 // include camera/video). This matches what HA turns into a camera entity — using deviceClass here
@@ -66,21 +67,34 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
       const base = `http://${cfg.selfHost}:${cfg.port}`;
       // Live audio is a second/third source; without it the restream is video-only and the device
       // summary's `restreamAudio` stays false (see restream-audio.mjs). `#raw=eufy_audio_timestamps`
-      // is the whitespace-free named template go2rtc's dynamic-source API needs.
+      // is the whitespace-free named template go2rtc's dynamic-source API needs. The Opus loopback reads
+      // the stream it belongs to (`name`).
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
-      const sources = restreamCarriesLiveAudio(cfg, d.sn)
-        ? [
-            `ffmpeg:${base}${view.stream}${video}#async${input}`,
-            `${base}${audioPath}`,
-            `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
-          ]
-        : [`ffmpeg:${base}${view.stream}${video}#async${input}`];
-      if (includeBackchannel && d.canTalk && view.id === d.sn) {
+      const avSources = (name, streamPath) =>
+        restreamCarriesLiveAudio(cfg, d.sn)
+          ? [
+              `ffmpeg:${base}${streamPath}${video}#async${input}`,
+              `${base}${audioPath}`,
+              `ffmpeg:${name}#audio=opus#raw=eufy_audio_timestamps`,
+            ]
+          : [`ffmpeg:${base}${streamPath}${video}#async${input}`];
+      const sources = avSources(view.id, view.stream);
+      const primary = view.id === d.sn;
+      if (includeBackchannel && d.canTalk && primary) {
         sources.push(
           `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac 2 -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1`,
         );
       }
       streams.set(view.id, sources);
+      // `<sn>_live`, for recorders: the primary view's video with `?instant=0`, which waits for live
+      // video instead of starting on the kept keyframe or the stand-in picture. Instant start applies to
+      // the primary view only, so a secondary view or output size already waits for live video and gets
+      // no variant. Same audio sources, no talk backchannel (a recorder does not talk).
+      if (primary) {
+        const name = recorderStreamId(d.sn);
+        const sep = view.stream.includes("?") ? "&" : "?";
+        streams.set(name, avSources(name, `${view.stream}${sep}instant=0`));
+      }
     }
   }
   return streams;
@@ -127,9 +141,13 @@ export async function rememberConfiguredStreams(cfg, streams) {
   await writeFile(cfg.go2rtcConfig, stringify(config, { lineWidth: 0 }), "utf8");
 }
 
-/** Source names belonging to the SDK's default or numbered optical views of one device. */
+/** Source names belonging to one device: its default or numbered optical views, and its recorder stream. */
 export function isDeviceStream(name, sn) {
-  return name === sn || (name.startsWith(sn) && /^_view_(0|[1-9]\d*)$/.test(name.slice(sn.length)));
+  return (
+    name === sn ||
+    name === recorderStreamId(sn) ||
+    (name.startsWith(sn) && /^_view_(0|[1-9]\d*)$/.test(name.slice(sn.length)))
+  );
 }
 
 /** Only an explicit SDK deviceRemoved event retires a camera; an absent discovery entry does not. */
