@@ -22,3 +22,40 @@ export function pushFieldSummary(ev) {
     ` sn=${ev?.deviceSn ?? "?"} fields=[${fields.join(",")}]${extra}`
   );
 }
+
+/**
+ * One line describing a push message the SDK could not map to any event, so it never became a `push`: its FCM
+ * category, the envelope's `type` when it is a short number, and the field names of the envelope and of its parsed
+ * `payload`. Values are left out, as in {@link pushFieldSummary}.
+ */
+export function undecodedPushSummary(raw) {
+  const envelope = raw?.payload ?? {};
+  const inner = envelope.payload && typeof envelope.payload === "object" ? envelope.payload : {};
+  const type = /^\d{1,6}$/.test(String(envelope.type ?? "")) ? ` type=${envelope.type}` : "";
+  return (
+    `push undecoded: category=${raw?.category ?? "?"}${type}` +
+    ` fields=[${Object.keys(envelope).sort().join(",")}] payload=[${Object.keys(inner).sort().join(",")}]`
+  );
+}
+
+/**
+ * Trace the push messages that reach the bridge but decode to no event. The SDK emits `pushRaw` for every message
+ * and, in the same call, `push` for one it could map; a raw message with no `push` before the microtask queue runs
+ * was not mapped.
+ */
+export function createUndecodedPushTrace(log) {
+  let pending;
+  return {
+    onRaw(raw) {
+      pending = raw;
+      queueMicrotask(() => {
+        if (pending !== raw) return;
+        pending = undefined;
+        log(undecodedPushSummary(raw));
+      });
+    },
+    onPush() {
+      pending = undefined;
+    },
+  };
+}
