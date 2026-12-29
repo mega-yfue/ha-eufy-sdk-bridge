@@ -61,6 +61,7 @@ export function createDeviceView(ctx) {
           })),
         )
       : undefined;
+    const actions = availableActions(m);
     const primary = views?.find((view) => view.view === 0);
     return {
       sn: m.sn,
@@ -69,7 +70,7 @@ export function createDeviceView(ctx) {
       modelName: m.modelName, // product display name (e.g. "Indoor Cam Pan & Tilt")
       codec: m.codec,
       capabilities: m.capabilities,
-      actions: availableActions(m),
+      actions,
       state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
       ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
@@ -86,10 +87,11 @@ export function createDeviceView(ctx) {
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
       power: isCamera ? (onBatteryPower(eufy, m.sn, m.model, m.capabilities) ? "battery" : "wired") : undefined,
-      canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
+      // canTalk and canCalibrate predate `actions` and are read off it; they stay for hosts that read them.
+      canTalk: isCamera ? (actions.camera ?? []).includes("talkback") : undefined,
       // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
       // turns it into a Calibrate button, sent as `device.action` `calibrate`.
-      canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
+      canCalibrate: m.capabilities.includes("ptz") ? (actions.ptz ?? []).includes("calibrate") : undefined,
       // A HomeBase, or a camera that is its own station: the SDK's reboot() restarts whatever owns the P2P
       // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
       // Drives a Reboot button in HA.

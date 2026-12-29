@@ -13,6 +13,18 @@ function view(capabilities, ptz) {
       modelName: "Pan & Tilt",
       codec: "camera",
       capabilities,
+      // As the SDK's manifest lists it: the ptz surface's methods as its actions.
+      details: ptz
+        ? [
+            {
+              capability: "ptz",
+              accessor: "ptz",
+              reads: [],
+              actions: Object.keys(ptz).map((name) => ({ name })),
+              undescribedActions: [],
+            },
+          ]
+        : [],
     }),
     getProperties: () => ({}),
     ...(ptz && { ptz: () => ptz }),
