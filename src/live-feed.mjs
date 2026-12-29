@@ -9,7 +9,35 @@
 // stream to a budget (45 s by default), then emits `budget` on each consumer with an `extend()` handle and a
 // 10 s grace before it stops the stream. openReadable() drops that event, so a watched battery stream would
 // always end after ~55 s: the viewer froze and only reopening the view brought the picture back.
-import { Readable } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
+
+// A large keyframe can arrive with several following frames. FFmpeg stamps the raw bytes by
+// wall clock, so it would give those pictures the same time. Start at once and space the burst
+// by camera time, never scheduling a frame past 400 ms from its SDK arrival.
+function pacedVideo(source) {
+  let previous, due, timer;
+  const bytes = new Transform({
+    writableObjectMode: true,
+    writableHighWaterMark: 1,
+    transform({ frame, timestampMs }, encoding, done) {
+      const now = Date.now();
+      const stamp = frame.sourceTimestamp;
+      const current = Number.isSafeInteger(stamp) && stamp > 0 ? stamp : undefined;
+      const delta = current - previous;
+      previous = current;
+      const valid = delta >= 10 && delta <= 125 && Number.isSafeInteger(timestampMs) && timestampMs <= now;
+      due = valid ? Math.max(now, Math.min(due + delta, timestampMs + 400)) : now;
+      if (due > now) timer = setTimeout(done, due - now, null, frame.data);
+      else done(null, frame.data);
+    },
+    destroy(error, done) {
+      clearTimeout(timer);
+      done(error);
+    },
+  });
+  // Closing either side must detach the SDK reader. The route listens for errors on the output.
+  return pipeline(source, bytes, () => {});
+}
 
 /**
  * The function that opens this camera's live feed, or undefined when it has no live video at all.
@@ -20,13 +48,16 @@ import { Readable } from "node:stream";
  * `onFirstAudio(frame)` runs for the first `audio` frame when this opener uses `live()`, then the listener
  * detaches. The `openReadable` path never calls it. The callback must not pause or resume the consumer.
  */
-export function liveFeedOpener(cam, { onBudget, onFirstAudio } = {}) {
+export function liveFeedOpener(cam, { onBudget, onFirstAudio, pace } = {}) {
   if (cam?.live && (onBudget || !cam.openReadable))
     return async (opts) => {
       const feed = readableFromLive(await cam.live(opts), { onFirstAudio });
       if (onBudget) feed.on("budget", onBudget);
       return feed;
     };
+  if (pace && cam?.openReadable)
+    return async (opts) =>
+      pacedVideo(await cam.openReadable({ ...opts, objectMode: true, arrivalTime: true, highWaterMark: 8 }));
   if (cam?.openReadable) return (opts) => cam.openReadable(opts);
   return undefined;
 }

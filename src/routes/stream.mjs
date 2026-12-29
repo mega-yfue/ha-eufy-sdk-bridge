@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isSignInNeeded, isSupersededStreamClient } from "../../streams.mjs";
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "../live-still.mjs";
+import { restreamCarriesLiveAudio } from "../../go2rtc-config.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
 import { placeholderFor } from "../stream-placeholder.mjs";
@@ -270,6 +271,13 @@ export function createStreamRoute(ctx, shared) {
           kind === "audio"
             ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
             : liveFeedOpener(cam, {
+                // Only these wired NVR views have verified millisecond timestamps. Audio has its own clock.
+                pace:
+                  !outputResolution &&
+                  !restreamCarriesLiveAudio(cfg, sn) &&
+                  dev.stationSn?.startsWith("T8N00") &&
+                  ((desc?.model === "T8E00" && view < 2) || (desc?.model === "T8P10" && view === 0)) &&
+                  client.powerTierOf?.(sn) === "wired",
                 ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res, go2rtcName) } : {}),
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });
