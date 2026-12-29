@@ -35,3 +35,9 @@ test("canCalibrate is absent on a device without the ptz capability", async () =
   const rec = await view(["camera", "video"]).describeDevice("CAM1");
   assert.equal(rec.canCalibrate, undefined);
 });
+
+test("canZoom follows the SDK's ptz().zoom, which a split-view camera offers in single view only", async () => {
+  assert.equal((await view(["camera", "video", "ptz"], { left() {}, zoom() {} }).describeDevice("CAM1")).canZoom, true);
+  assert.equal((await view(["camera", "video", "ptz"], { left() {} }).describeDevice("CAM1")).canZoom, false);
+  assert.equal((await view(["camera", "video"]).describeDevice("CAM1")).canZoom, undefined);
+});

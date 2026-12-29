@@ -138,6 +138,10 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `canCalibrate` (pan/tilt cameras only) is `true` when the SDK exposes `ptz().calibrate` for the device, meaning
   `device.action` `calibrate` recalibrates its pan and tilt motors: the camera sweeps its range and returns. It is
   `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
+- `canZoom` (pan/tilt cameras only) is `true` when the SDK exposes `ptz().zoom` for the device, meaning
+  `device.action` `zoom` with `[level]` (`1` the wide view, `2` and `3` zoomed in) zooms the picture. A camera
+  that has a single and a split view offers it in single view only, as the app does, so the field follows the
+  view; the camera reports each change as `ptzNotify` with `dstZoom`. `false` otherwise.
 - `canReboot` is `true` on HomeBase/station devices and on standalone cameras (a camera that is its own station),
   which accept `device.reboot`. A camera attached to a HomeBase is `false`: restarting it would restart its base.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.

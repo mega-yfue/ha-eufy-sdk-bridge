@@ -89,6 +89,10 @@ export function createDeviceView(ctx) {
       // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
       // turns it into a Calibrate button, sent as `device.action` `calibrate`.
       canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
+      // The SDK offers `ptz().zoom` where the product's description offers set_picture_zoom, which on a camera with
+      // a single and a split view holds in single view only; a host turns it into a zoom control, sent as
+      // `device.action` `zoom`.
+      canZoom: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.zoom === "function" : undefined,
       // A HomeBase, or a camera that is its own station: the SDK's reboot() restarts whatever owns the P2P
       // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
       // Drives a Reboot button in HA.
