@@ -14,7 +14,7 @@ import { createStationCalls } from "./station-calls.mjs";
 
 export function createHttpHandler(ctx) {
   const { cfg, SCHEMA_VERSION } = ctx;
-  const { openStreamClient, dropClient, deviceModel, mustSignInFirst } = createStreamClients(ctx);
+  const { openStreamClient, dropClient, deviceModel, mustSignInFirst, usesControlClient } = createStreamClients(ctx);
   const { flags } = ctx.state;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = ctx.state;
   // Every /stream request owns its own entry. Requests for one camera overlap briefly when ffmpeg
@@ -39,6 +39,7 @@ export function createHttpHandler(ctx) {
     dropClient,
     deviceModel,
     mustSignInFirst,
+    usesControlClient,
     streaming,
     idleSuspended,
     activeStreams,

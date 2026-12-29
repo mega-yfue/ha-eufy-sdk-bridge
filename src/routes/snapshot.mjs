@@ -4,7 +4,7 @@ import { onBatteryPower } from "../power.mjs";
 import { cameraViews, liveViewOptions, cameraView } from "../camera-views.mjs";
 import { json } from "../http-util.mjs";
 
-export function createSnapshotRoute(ctx, { stationCalls } = {}) {
+export function createSnapshotRoute(ctx, { stationCalls, usesControlClient } = {}) {
   const { cfg, eufy, eventImageDir } = ctx;
   // A current still: a fresh live burst, falling back to the retained push thumbnail, and finally to
   // the copy /event-image persisted on disk. That last step matters on accounts whose pushes carry no
@@ -109,12 +109,11 @@ export function createSnapshotRoute(ctx, { stationCalls } = {}) {
         }
       }
       // STATION_LIVE_CALL_MAX: a live burst is a call of its own (it runs on the control client, not on the
-      // camera's stream client), so it counts. A camera that is its own station streams on the control client
-      // too, and a burst there shares the running live source, so it shares the stream's slot.
+      // camera's stream client), so it counts. A camera that streams on the control client too (see
+      // stream-clients.mjs) shares the running live source with a burst, so it shares the stream's slot.
       let releaseCall;
       if (wantLive && stationCalls) {
-        const ownStation = stationCalls.usage(sn).station === sn;
-        releaseCall = stationCalls.tryAcquire(sn, `${ownStation ? "live" : "still"}:${source.id}`);
+        releaseCall = stationCalls.tryAcquire(sn, `${usesControlClient?.(sn) ? "live" : "still"}:${source.id}`);
         if (!releaseCall) {
           const { station, open, max } = stationCalls.usage(sn);
           wantLive = false;
