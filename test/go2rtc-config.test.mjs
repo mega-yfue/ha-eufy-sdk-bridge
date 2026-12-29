@@ -144,6 +144,15 @@ test("a camera listed for transcoding is converted to H.264 at the set width, ra
   assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async\n"));
 });
 
+test("a converted camera takes the configured bitrate cap, its buffer two thirds of it", async () => {
+  const { yaml } = await generate({ transcodeH264: ["CAM2"], transcodeMaxrateKbps: 3000 });
+  assert.ok(
+    yaml.includes(
+      "    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264#raw=-maxrate 3000k -bufsize 2000k#async\n",
+    ),
+  );
+});
+
 test("a camera listed for transcoding keeps its own size when no width is set, still rate-capped", async () => {
   const { yaml } = await generate({ transcodeH264: ["CAM2"] });
   assert.ok(yaml.includes(`    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264${CAP}#async\n`));

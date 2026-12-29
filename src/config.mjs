@@ -170,6 +170,9 @@ export function loadConfig(env = process.env) {
     // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
     // whole pixels; anything else (0) keeps the camera's own size.
     transcodeWidth: positiveInt(env.TRANSCODE_WIDTH || 1280),
+    // The bitrate cap of a converted feed, in kbit/s (ffmpeg's -maxrate; the buffer is two thirds of it).
+    // Unset, empty or not a positive whole number: 1500, near what the cameras send themselves.
+    transcodeMaxrateKbps: positiveInt(env.TRANSCODE_MAXRATE_KBPS) ?? 1500,
     // How long after the push /clip waits before downloading a HomeBase 2 recording, so the station has
     // finished writing it. Set it at least to the camera's clip length. Default 30s.
     clipSettleMs: env.CLIP_SETTLE_MS != null ? Number(env.CLIP_SETTLE_MS) : 30_000,

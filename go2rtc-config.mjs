@@ -29,16 +29,17 @@ const isCamera = (d) => Boolean(d.stream);
  */
 export const restreamCarriesLiveAudio = (cfg, sn) => cfg?.liveAudio !== false && !cfg?.noAudio?.includes(sn);
 
-// A converted camera's keyframe is rate-capped near the size the eufy cameras send themselves —
-// uncapped, x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
-const RATE_CAP = "#raw=-maxrate 1500k -bufsize 1000k";
+// A converted camera is rate-capped, by default near the rate the eufy cameras send themselves: uncapped,
+// x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
+// TRANSCODE_MAXRATE_KBPS (`cfg.transcodeMaxrateKbps`) sets the cap; the buffer stays two thirds of it.
+const rateCap = (kbps = 1500) => `#raw=-maxrate ${kbps}k -bufsize ${Math.round((kbps * 2) / 3)}k`;
 // How a camera's video reaches go2rtc: copied, or converted to H.264 for the cameras listed in
 // TRANSCODE_H264 (for H.265 cameras that won't play in a Pi's Chromium / Chrome WebRTC). Height is -2
 // (x264 needs even dimensions; -1 can come out odd).
 function videoParams(cfg, sn) {
   if (!cfg.transcodeH264?.includes(sn)) return "#video=copy";
   const size = cfg.transcodeWidth ? `#width=${cfg.transcodeWidth}#height=-2` : "";
-  return `#video=h264${size}${RATE_CAP}`;
+  return `#video=h264${size}${rateCap(cfg.transcodeMaxrateKbps)}`;
 }
 
 /** The same video/audio sources for startup YAML and cameras discovered after boot. */
