@@ -26,6 +26,14 @@ test("NO_AUDIO: empty by default, a comma- or space-separated list of serials ot
   assert.deepEqual(loadConfig({ ...base, NO_AUDIO: "T8410A, T8410B" }).cfg.noAudio, ["T8410A", "T8410B"]);
 });
 
+test("TRANSCODE_MAXRATE_KBPS: 1500 by default, a positive whole number honoured, anything else the default", () => {
+  assert.equal(loadConfig(base).cfg.transcodeMaxrateKbps, 1500);
+  assert.equal(loadConfig({ ...base, TRANSCODE_MAXRATE_KBPS: "" }).cfg.transcodeMaxrateKbps, 1500);
+  assert.equal(loadConfig({ ...base, TRANSCODE_MAXRATE_KBPS: "3000" }).cfg.transcodeMaxrateKbps, 3000);
+  assert.equal(loadConfig({ ...base, TRANSCODE_MAXRATE_KBPS: "0" }).cfg.transcodeMaxrateKbps, 1500);
+  assert.equal(loadConfig({ ...base, TRANSCODE_MAXRATE_KBPS: "fast" }).cfg.transcodeMaxrateKbps, 1500);
+});
+
 test("TRANSCODE_WIDTH: 1280 by default, a custom width honoured, anything else keeps the camera's size", () => {
   assert.equal(loadConfig(base).cfg.transcodeWidth, 1280);
   assert.equal(loadConfig({ ...base, TRANSCODE_WIDTH: "" }).cfg.transcodeWidth, 1280); // exported empty
