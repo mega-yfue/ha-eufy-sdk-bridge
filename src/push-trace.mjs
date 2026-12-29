@@ -59,3 +59,49 @@ export function createUndecodedPushTrace(log) {
     },
   };
 }
+
+/**
+ * The structure of a value with every leaf masked: a string becomes `"<str N>"` (its length), a number `<num>`, a
+ * boolean `<bool>`, null `null`; objects keep their key names, arrays their order. A string holding JSON is parsed
+ * first and marked `json:`. Deep or long values are cut. Names, ids and URLs never appear.
+ */
+export function maskedShape(value, depth = 0) {
+  if (depth > 4) return "…";
+  if (value === null || value === undefined) return String(value);
+  if (typeof value === "number") return "<num>";
+  if (typeof value === "boolean") return "<bool>";
+  if (typeof value === "string") {
+    const t = value.trim();
+    if (/^[[{]/.test(t)) {
+      try {
+        return `json:${maskedShape(JSON.parse(t), depth + 1)}`;
+      } catch {
+        /* not JSON: masked as a string below */
+      }
+    }
+    return `"<str ${value.length}>"`;
+  }
+  if (Array.isArray(value)) {
+    const items = value.slice(0, 8).map((v) => maskedShape(v, depth + 1));
+    return `[${items.join(",")}${value.length > 8 ? `,…+${value.length - 8}` : ""}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.keys(value)
+      .sort()
+      .slice(0, 24)
+      .map((k) => `"${k}":${maskedShape(value[k], depth + 1)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return `<${typeof value}>`;
+}
+
+/**
+ * A second line for a push that carries `objects` (the people a recognition push names): that field's masked
+ * structure, so its layout can be read from a log without anyone sharing who was recognised. `undefined` when the
+ * push has no `objects`.
+ */
+export function pushObjectsShape(ev) {
+  const payload = ev?.payload ?? {};
+  if (!("objects" in payload)) return undefined;
+  return `push objects shape: eventType=${ev?.eventType ?? "?"} sn=${ev?.deviceSn ?? "?"} objects=${maskedShape(payload.objects)}`;
+}
