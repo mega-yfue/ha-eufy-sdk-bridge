@@ -35,9 +35,14 @@ export const isNoAudioEvidence = (e) => isNoLiveAudio(e) && (e.reason === "codec
  * another, and its ADTS reader blocks until it sees a header, so an /audio left open without bytes holds
  * every viewer's DESCRIBE — video too — while a 404 lets go2rtc carry on with video alone.
  *
+ * `primed`: the response has started and carries silence, so once video flows the wait for audio lasts as long as the
+ * video. A 404 is no longer possible then, and ending the response stalls the video of a viewer that was promised an
+ * audio track. An NVR T8N00 sends audio for three live views at once; a fourth gets video alone.
+ * `until`: the response. When it closes before any audio, the consumer is released, or it would hold the camera open.
+ *
  * Destroying the Readable stops the consumer, which releases the shared pull.
  */
-export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000 } = {}) {
+export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = false, until } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let quiet;
@@ -60,6 +65,7 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000 } = {}) {
       clearTimeout(overall);
       clearTimeout(quiet);
       handle.off?.("video", onVideo);
+      until?.off("close", onLeft);
     };
     const fail = (err) => {
       if (settled) return;
@@ -71,9 +77,13 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000 } = {}) {
       fail(Object.assign(new Error(`no live audio: ${why}`), { code: NO_LIVE_AUDIO, reason }));
     const overall = setTimeout(() => giveUp(`nothing arrived within ${timeoutMs} ms`, "timeout"), timeoutMs);
     function onVideo() {
+      if (primed) return clearTimeout(overall);
       quiet ??= setTimeout(() => giveUp(`video arrived, but no audio within ${quietMs} ms`, "quiet"), quietMs);
     }
     handle.on("video", onVideo);
+    const onLeft = () => giveUp("the listener left", "left");
+    if (until?.destroyed) return onLeft();
+    until?.once("close", onLeft);
     handle.on("audio", (frame) => {
       if (frame.codec !== "aac-lc") {
         // Before the response starts this decides it; afterwards a frame we can't serve is skipped.

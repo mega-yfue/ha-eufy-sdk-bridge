@@ -308,6 +308,29 @@ test("cold start: live audio in another format ends the primed response and repl
   }
 });
 
+test("cold start: a primed camera whose video flows without audio keeps its silence", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-"));
+  await saveAudioFormat(dir, "CAM1", STEREO);
+  const t = await setup({ dir });
+  try {
+    const p = pull(t);
+    let ended = false;
+    void p.done.then(() => (ended = true));
+    await until(() => t.handles.length === 1, "live() consumer attached");
+    t.handles[0].emit("video", {});
+    await new Promise((r) => setTimeout(r, 3200)); // past openAdts' quietMs
+    assert.equal(ended, false, "the response stays open");
+    const heard = p.chunks.length;
+    await until(() => p.chunks.length > heard, "silence goes on");
+    assert.ok(await loadAudioFormat(dir, "CAM1"), "the format is kept");
+    p.req.destroy();
+    await until(() => t.handles[0].stops === 1, "live() consumer released");
+  } finally {
+    await t.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cold start: a primed camera that turns out to send no aac-lc forgets its format", async () => {
   const dir = tmpDir();
   await saveAudioFormat(dir, "CAM1", STEREO);

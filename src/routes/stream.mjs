@@ -269,7 +269,8 @@ export function createStreamRoute(ctx, shared) {
             : undefined;
         const openFeed =
           kind === "audio"
-            ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
+            ? cam?.live &&
+              (async (opts) => openAdts(await cam.live(opts), { primed: Boolean(audioFormat), until: res }))
             : liveFeedOpener(cam, {
                 // Only these wired NVR views have verified millisecond timestamps. Audio has its own clock.
                 pace:

@@ -789,6 +789,8 @@ frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never
 first frame and answers `404` if it lacks an AAC-LC ADTS header, even when the codec says `aac-lc`.
 If the bridge already sent silence and the live format differs or is unsupported, it ends the connection.
 When go2rtc reconnects, the bridge primes with the new format or waits for audio and can answer `404`.
+A primed `/audio` whose camera sends video but no audio stays open and silent until audio arrives or the video ends
+(a T8N00 sends audio for three live views at once, a fourth has none).
 
 ### `restreamAudio`
 
