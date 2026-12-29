@@ -3,7 +3,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createUndecodedPushTrace, pushFieldSummary, undecodedPushSummary } from "../src/push-trace.mjs";
+import {
+  createUndecodedPushTrace,
+  maskedShape,
+  pushFieldSummary,
+  pushObjectsShape,
+  undecodedPushSummary,
+} from "../src/push-trace.mjs";
 
 test("a push is summarised by its type, device and sorted field names", () => {
   const line = pushFieldSummary({
@@ -79,4 +85,33 @@ test("only a message that decodes to no push is traced", async () => {
   await new Promise((r) => setImmediate(r));
   assert.equal(lines.length, 1);
   assert.match(lines[0], /type=3303/);
+});
+
+test("a value's shape keeps keys, types and string lengths, never the text", () => {
+  const shape = maskedShape([
+    { name: "Synthetic Person", type: 1, id: "abc123" },
+    { name: "Human", type: 0 },
+  ]);
+  assert.equal(shape, '[{"id":"<str 6>","name":"<str 16>","type":<num>},{"name":"<str 5>","type":<num>}]');
+  assert.ok(!shape.includes("Synthetic") && !shape.includes("Human") && !shape.includes("abc123"));
+});
+
+test("a string holding JSON is parsed and marked, a plain string is masked", () => {
+  assert.equal(maskedShape('[{"nick_name":"Synthetic"}]'), 'json:[{"nick_name":"<str 9>"}]');
+  assert.equal(maskedShape("Synthetic Person, Human, Human"), '"<str 30>"');
+});
+
+test("long and deep values are cut", () => {
+  assert.match(maskedShape(Array.from({ length: 12 }, () => 1)), /,…\+4\]$/);
+  assert.equal(maskedShape({ a: { b: { c: { d: { e: { f: 1 } } } } } }), '{"a":{"b":{"c":{"d":{"e":…}}}}}');
+});
+
+test("a push with objects gets a shape line; one without gets none", () => {
+  const line = pushObjectsShape({
+    eventType: 3303,
+    deviceSn: "T8214P0000000000",
+    payload: { objects: [{ name: "Synthetic" }] },
+  });
+  assert.equal(line, 'push objects shape: eventType=3303 sn=T8214P0000000000 objects=[{"name":"<str 9>"}]');
+  assert.equal(pushObjectsShape({ eventType: 3102, payload: { name: "x" } }), undefined);
 });
