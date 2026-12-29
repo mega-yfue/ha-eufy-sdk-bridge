@@ -9,6 +9,7 @@ import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, validView } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
 import { createSirenActions } from "./siren-action.mjs";
+import { watchUnansweredActuation } from "./command-ack.mjs";
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
@@ -277,15 +278,22 @@ export function createWsServer(ctx, httpServer) {
           if (typeof target?.[leaf] !== "function") return fail(`no action '${action}' on ${msg.sn}`);
           const t0 = Date.now();
           dbg(`device.action → ${action} sn=${msg.sn} args=${JSON.stringify(args)}${via}`);
+          const actuation = watchUnansweredActuation(eufy, msg.sn);
           try {
             // The siren's `trigger`/`stop` keep the SDK 0.6.0 form on 0.7.0 too (siren-action.mjs).
             const result =
               target === siren && path.length === 0
                 ? await sirenActions.invoke(msg.sn, siren, dev.describe?.(), leaf, args)
                 : await target[leaf](...args);
+            if (actuation.stop()) {
+              throw new Error(
+                `${action}: ${msg.sn} did not answer the command, so whether it moved is unknown (its state report will say)`,
+              );
+            }
             dbg(`device.action OK ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}`);
             return reply({ result: result ?? null });
           } catch (e) {
+            actuation.stop();
             console.error(
               `[bridge] device.action FAILED ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}: ${e?.name ?? "Error"}: ${e?.message ?? e}`,
             );
