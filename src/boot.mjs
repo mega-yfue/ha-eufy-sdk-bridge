@@ -4,7 +4,7 @@
 // kicked off after `ready` so they don't hold up serving.
 import { spawn } from "node:child_process";
 import { writeGo2rtcConfig } from "../go2rtc-config.mjs";
-import { pushFieldSummary } from "./push-trace.mjs";
+import { createUndecodedPushTrace, pushFieldSummary } from "./push-trace.mjs";
 import { createArmingConfirm } from "./arming-confirm.mjs";
 import { RECORD_TRIGGER_PERSON } from "./config.mjs";
 import { withArmingMode } from "./arming-mode.mjs";
@@ -89,6 +89,9 @@ export function createBoot(ctx, spawnProcess = spawn) {
         eufy.on("p2pClose", (sn) => dbg(`p2pClose station=${sn}`));
         eufy.on("commandAck", (info) => dbg(`commandAck ${JSON.stringify(info)}`));
         eufy.on("push", (ev) => dbg(pushFieldSummary(ev)));
+        const undecoded = createUndecodedPushTrace(dbg);
+        eufy.on("pushRaw", (raw) => undecoded.onRaw(raw));
+        eufy.on("push", () => undecoded.onPush());
       }
       eufy.on("push", (ev) => {
         ctx.noteActivity?.(ev?.deviceSn); // a push = the device is alive right now (cloud lastSeen may lie)
