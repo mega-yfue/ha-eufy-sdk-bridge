@@ -32,6 +32,12 @@ function activityWindowMs(eufy, m) {
   return undefined;
 }
 
+/** The conversion a TRANSCODE_H264 camera gets: its scaled width (`null` keeps the camera's size) and bitrate cap. */
+const transcodeSettings = (cfg) => ({
+  width: cfg.transcodeWidth ?? null,
+  maxrateKbps: cfg.transcodeMaxrateKbps ?? 1500,
+});
+
 export function createDeviceView(ctx) {
   const { eufy } = ctx;
   // Which members of a bound capability are settable but never reported; injectable so a test can state it.
@@ -86,6 +92,9 @@ export function createDeviceView(ctx) {
         ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0, m.model)))
         : undefined,
       views,
+      // Listed in TRANSCODE_H264: the restream converts this camera to H.264, and a host that reads the raw `/stream`
+      // feed (H.265 on many cameras, which most desktop browsers cannot decode) can convert it the same way.
+      transcodeH264: isCamera && ctx.cfg?.transcodeH264?.includes(m.sn) ? transcodeSettings(ctx.cfg) : undefined,
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
