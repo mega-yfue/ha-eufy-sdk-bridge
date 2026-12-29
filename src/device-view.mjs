@@ -1,6 +1,7 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
+import { offersPersonHistory } from "./nvr-person-history.mjs";
 import { restreamAudioForView } from "./restream-audio.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
@@ -76,6 +77,8 @@ export function createDeviceView(ctx) {
       ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
+      // `device.personHistory` answers for this camera; left out where it does not
+      personHistory: (isCamera && (await offersPersonHistory(ctx, m.sn, station.stationSn))) || undefined,
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
       // Same answer as view 0. A summary whose inventory omits the primary optic still
       // reports that optic: it is the feed the device-level `stream` names.

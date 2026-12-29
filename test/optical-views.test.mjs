@@ -443,3 +443,27 @@ test("selected optical sources retain configured go2rtc ports", async (t) => {
     yaml.includes(`${SN}_view_1:\n    - ffmpeg:http://${h.ctx.cfg.selfHost}:${h.ctx.cfg.port}/stream/${SN}?view=1`),
   );
 });
+
+test("a camera's summary offers person history when opted in and its station says it recognises faces", async (t) => {
+  const h = await setup(t, { model: "T8P10" });
+  h.ctx.eufy.deviceState = () => ({ stationSn: HUB });
+  const getDevice = h.ctx.eufy.getDevice;
+  for (const [enabled, faces, offered] of [
+    [true, "true", true],
+    [true, "1", true],
+    [true, undefined, undefined], // unknown, not a "no", but no evidence either
+    [true, "false", undefined],
+    [true, "0", undefined],
+    [false, "true", undefined],
+  ]) {
+    h.ctx.cfg.nvrPersonHistory = enabled;
+    h.ctx.eufy.getDevice = async (sn) =>
+      sn === HUB
+        ? { thingValue: (id) => (id === "is_support_familiar_face" ? faces : assert.fail(id)) }
+        : getDevice(sn);
+    const [listed] = (await h.ws("devices.list")).devices;
+    const single = (await h.ws("device.state")).device;
+    assert.equal(listed.personHistory, offered, `list: ${enabled} ${faces}`);
+    assert.equal(single.personHistory, offered, `state: ${enabled} ${faces}`);
+  }
+});

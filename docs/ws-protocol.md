@@ -192,6 +192,28 @@ The same shape as one `devices.list` entry, for a single device (identity + capa
 { "id": 5, "ok": true, "device": { "sn": "…", "name": "…", "codec": "camera", "capabilities": ["…"], "state": { "battery": 74, … }, "stream": "/stream/…" } }
 ```
 
+### `device.personHistory`
+
+The people a station recognised in a camera's recordings today, without needing a push. Off unless
+`EUFY_NVR_PERSON_HISTORY=1`: any client of the bridge can then read names, so use it on a trusted network.
+
+`personHistory: true` in `devices.list` / `device.state` marks the cameras that answer it: those recorded by a
+station (an NVR S4, for one) that says it recognises faces, in its `is_support_familiar_face`. A station that
+leaves the field out may still recognise faces, but is not offered.
+
+```jsonc
+// →
+{ "id": 51, "cmd": "device.personHistory", "sn": "EXAMPLE-CAM-0001" }
+// ←
+{ "id": 51, "ok": true, "records": [{ "recordId": "101", "startTime": "2026-01-03 10:11:12", "timeZone": "+0100", "personName": "Sample" }] }
+```
+
+`startTime` is the station's local time in `timeZone`. `personName` is there only when every face in the
+recording is the same named person. One station read answers all of its cameras for 30 s; a failed one is
+answered `ok: false` for a minute before the station is asked again.
+
+These are past recordings and arrive late. Never use them to authorize entry.
+
 ### `device.properties`
 
 The device's **property manifest** — one entry per property, with enough metadata for a frontend to

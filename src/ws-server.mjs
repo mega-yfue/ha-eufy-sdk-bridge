@@ -15,6 +15,7 @@ import { createSirenActions } from "./siren-action.mjs";
 const AUTHED_COMMANDS = new Set([
   "devices.list",
   "device.state",
+  "device.personHistory",
   "device.properties",
   "device.set",
   "device.action",
@@ -187,6 +188,8 @@ export function createWsServer(ctx, httpServer) {
           return reply({ devices: await ctx.deviceList() });
         case "device.state":
           return reply({ device: await ctx.describeDevice(msg.sn) });
+        case "device.personHistory":
+          return reply({ records: await ctx.personHistory(msg.sn) });
         case "device.properties": {
           const dev = await eufy.getDevice(msg.sn);
           return reply({
