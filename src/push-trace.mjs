@@ -105,3 +105,9 @@ export function pushObjectsShape(ev) {
   if (!("objects" in payload)) return undefined;
   return `push objects shape: eventType=${ev?.eventType ?? "?"} sn=${ev?.deviceSn ?? "?"} objects=${maskedShape(payload.objects)}`;
 }
+
+/** Count one push data message (the SDK's `pushRaw`, decoded or not) on the bridge's flags, with its time. */
+export function notePushMessage(flags, now = Date.now()) {
+  flags.pushMessages = (flags.pushMessages ?? 0) + 1;
+  flags.lastPushAt = now;
+}

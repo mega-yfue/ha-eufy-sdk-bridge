@@ -17,6 +17,10 @@ export function createState() {
       recovering: false, // a re-auth / push recovery is in flight — blocks the watchdog racing it
       pushConnected: false,
       pushSince: Date.now(),
+      // Push data messages received since boot (every message, decoded or not) and when the last one came: a
+      // connected channel that never carries data reads as 0 here.
+      pushMessages: 0,
+      lastPushAt: undefined,
       // How the last v8 "Last event" cover fared with the vault password: "ok", "no-password",
       // "wrong-password", "locked" or "failed". Undefined until a v8 cover meets an SDK that decodes it.
       imageVault: undefined,
