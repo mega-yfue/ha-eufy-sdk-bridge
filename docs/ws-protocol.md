@@ -676,7 +676,10 @@ Each view also carries `restreamAudio` (boolean). The device-level field is view
 the existing endpoints. Additional sources use `<sn>_view_<view>`; the HTTP stream and snapshot paths
 select that view with `?view=<view>`. HTTP accepts one canonical non-negative safe integer selector,
 answers 400 for malformed/repeated selectors, and 404 for views the current SDK does not advertise.
-Each stream forwards its selection to `camera.openReadable()` and releases only its own consumer.
+When the SDK lists several lenses, both the primary URL and `?view=0` select lens 0 explicitly.
+This applies to live streams, fresh snapshots and `screen.take`. Omitting the selector at the SDK
+boundary can request the combined lens page. A single primary view keeps its default SDK call.
+Each stream releases only its own consumer.
 The existing `streaming` summary, `streamState` events and battery-idle policy remain per physical device.
 
 Snapshots combine `view` with the existing `mode` policy, for example `?view=1&mode=stored`. Secondary

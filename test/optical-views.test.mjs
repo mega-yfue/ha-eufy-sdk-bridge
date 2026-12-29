@@ -138,7 +138,7 @@ test("screen.take and last-screen isolate optics through the advertised WS and H
   );
   assert.equal((await h.ws("screen.take")).bytes, 12);
   assert.equal((await h.ws("screen.take", { view: 1 })).bytes, 12);
-  assert.deepEqual(h.calls.snapshots, [undefined, { view: 1 }]);
+  assert.deepEqual(h.calls.snapshots, [{ view: 0 }, { view: 1 }]);
   for (const view of [0, 1]) {
     const response = await fetch(`${h.base}${device.views[view].lastScreen}`);
     assert.equal(response.status, 200);
@@ -268,6 +268,11 @@ test("legacy SDKs and single-view cameras retain one primary source", async (t) 
   for (const opts of [{ legacy: true }, { views: [0], model: "T8P00" }]) {
     const h = await setup(t, opts);
     const result = await h.ws("device.state");
+    const primary = await h.pull("?view=0");
+    await primary.reader.cancel();
+    assert.deepEqual(h.calls.opens[0].opts, { batteryBudgetMs: 12345 });
+    await h.ws("screen.take", { view: 0 });
+    assert.deepEqual(h.calls.snapshots, [undefined]);
     assert.deepEqual(result.device.views, [
       {
         view: 0,
@@ -315,6 +320,7 @@ test("HTTP selects each optic, retains battery budget and releases only the depa
   const h = await setup(t);
   const primary = await h.pull();
   const other = await h.pull("?view=1");
+  assert.deepEqual(h.calls.opens[0].opts, { batteryBudgetMs: 12345, view: 0 });
   assert.equal(primary.first, "optic-0");
   assert.equal(other.first, "optic-1");
   assert.deepEqual(h.calls.opens[1].opts, { batteryBudgetMs: 12345, view: 1 });
@@ -369,6 +375,19 @@ test("optical-view selection retains the HTTP and WebSocket authentication gates
   await response.body.cancel();
   assert.equal(response.status, 503);
   assert.equal(h.calls.opens.length, 0);
+});
+
+test("explicit view 0 selects the first lens for streams and fresh stills on a multi-view camera", async (t) => {
+  const h = await setup(t, { views: [0, 1, 2] });
+  const primary = await h.pull("?view=0");
+  await primary.reader.cancel();
+  assert.equal(h.calls.opens[0].opts.view, 0);
+  const response = await fetch(`${h.base}/snapshot/${SN}?view=0&mode=live`);
+  assert.equal(await response.text(), "jpeg-optic-0");
+  assert.deepEqual(h.calls.snapshots, [{ view: 0 }]);
+  const third = await h.pull("?view=2");
+  await third.reader.cancel();
+  assert.equal(h.calls.opens[1].opts.view, 2);
 });
 
 test("snapshot forwards the selected optic and retains its own still for a stored-mode read", async (t) => {

@@ -18,7 +18,7 @@ import {
   describeAdtsFormat,
 } from "../audio-primer.mjs";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews, recorderStreamId } from "../camera-views.mjs";
+import { cameraViews, liveViewOptions, recorderStreamId } from "../camera-views.mjs";
 import { json, isUnreachable, firstChunk } from "../http-util.mjs";
 
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
@@ -274,7 +274,8 @@ export function createStreamRoute(ctx, shared) {
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });
         if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
-        if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
+        const views = cameraViews(cam);
+        if (!views.includes(view)) return fail(404, { error: "unsupported camera view", view });
         if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
           return fail(404, { error: "unsupported output resolution" });
         if (gone) return stopPrimer?.(); // don't wake the camera for a viewer that already left
@@ -283,7 +284,7 @@ export function createStreamRoute(ctx, shared) {
         const budget = cfg.streamBatteryBudgetMs;
         const opts = {
           ...(budget ? { batteryBudgetMs: budget } : {}),
-          ...(view === 0 ? {} : { view }),
+          ...liveViewOptions(views, view),
           ...(outputResolution ? { outputResolution } : {}),
         };
         feed = await openFeed(Object.keys(opts).length ? opts : undefined); // Annex-B
