@@ -82,8 +82,11 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
       const sources = avSources(view.id, view.stream);
       const primary = view.id === d.sn;
       if (includeBackchannel && d.canTalk && primary) {
+        // eufy-sdk's talkback takes mono AAC-LC 16 kHz except on T8200/T8201 (stereo).
+        const channels = /^T820[01]/.test(d.model ?? "") ? 2 : 1;
+        // go2rtc >= 1.10 sends NUT to an exec backchannel unless told otherwise; this command reads raw A-law.
         sources.push(
-          `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac 2 -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1`,
+          `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac ${channels} -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1#format=pcm#audio=alaw/8000`,
         );
       }
       streams.set(view.id, sources);
