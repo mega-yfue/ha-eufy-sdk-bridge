@@ -285,6 +285,20 @@ test("go2rtc config includes the backchannel source only for talkback-capable ca
   assert.ok(!streams.SILENTCAM.some((s) => s.includes("#backchannel=1")));
 });
 
+// The SDK's talkback takes mono AAC-LC 16 kHz except on the T8200/T8201 (stereo), and go2rtc 1.11 sends an
+// exec backchannel NUT unless the source names its format; the command reads raw A-law at 8 kHz.
+test("the backchannel encodes mono except on a T8200/T8201, and asks go2rtc for raw A-law", async () => {
+  const { yaml } = await generate({}, [
+    { sn: "MONO", model: "T8214", stream: "/stream/MONO", canTalk: true },
+    { sn: "STEREO", model: "T8201", stream: "/stream/STEREO", canTalk: true },
+  ]);
+  const { streams } = parse(yaml);
+  const talk = (sn) => streams[sn].find((s) => s.includes("#backchannel=1"));
+  assert.match(talk("MONO"), / -c:a aac -ar 16000 -ac 1 /);
+  assert.match(talk("STEREO"), / -c:a aac -ar 16000 -ac 2 /);
+  for (const sn of ["MONO", "STEREO"]) assert.ok(talk(sn).endsWith("#backchannel=1#format=pcm#audio=alaw/8000"));
+});
+
 // `<sn>_live` is for recorders: the same video and audio as `<sn>`, but `/stream?instant=0` waits for live
 // video, so a clip does not start with seconds of the kept keyframe or the "waking up" stand-in.
 test("each camera gets a <sn>_live recorder stream: same input hints and audio, ?instant=0, no backchannel", async () => {
