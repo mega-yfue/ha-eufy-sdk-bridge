@@ -293,7 +293,13 @@ device's capabilities expose (e.g. `statusLed`, `nightVision`, guard-mode `mode`
 Invoke a capability **action** — a typed method that is not a scalar property, so `device.set` cannot
 reach it. `{ sn, action, args? }`, where `args` is the positional argument list. Only methods a
 capability surface exposes are reachable; today those surfaces are `smart_light`, `camera`, `lock`,
-`siren`, `ptz`, `smart_drop`, `doorbell`, and on a RoboVac `vacuum_clean` and `locate`. _(Requires auth.)_
+`siren`, `ptz`, `smart_drop`, `doorbell`, a camera's `light`, and on a RoboVac `vacuum_clean` and `locate`.
+_(Requires auth.)_
+
+A camera's `light` adds `setAutoSpotlight(on, { brightness?, time? })`, the motion-activated light: on/off, the
+brightness 1–100 (default 50) and the seconds it stays lit (default 30), sent as one setting (1422). The device
+never reports this setting back, in its params or a push, so no property carries it; a field left out goes back
+to its default.
 
 A **dotted** `action` walks a sub-API namespace: every segment before the last one hands back a
 namespace without acting (so it takes no arguments), and only the final segment receives `args`.

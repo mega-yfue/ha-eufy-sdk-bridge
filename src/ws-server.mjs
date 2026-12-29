@@ -247,6 +247,9 @@ export function createWsServer(ctx, httpServer) {
             dev.locate?.(),
             // Doorbell: `quickResponses()` lists the stored quick responses, `playQuickResponse(voiceId)` plays one.
             doorbell,
+            // Camera light: `setAutoSpotlight(on, {brightness, time})` sets the motion-activated light, a write-only
+            // composite no property carries. Last, so its `on`/`off` never stand in for another capability's.
+            dev.light?.(),
           ].filter(Boolean);
           // A dotted action walks a sub-API namespace: `preset.goto` is `ptz().preset().goto(id)`.
           // Every segment before the leaf ANSWERS — it hands back the namespace without acting — so it
