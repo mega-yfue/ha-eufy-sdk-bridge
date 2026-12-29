@@ -5,14 +5,18 @@
 // device is honest proof it is alive right now, so the bridge stamps the moment it last heard ANYTHING
 // from each device; `liveness()` treats recent local activity as reachable.
 
-/** A tiny last-heard registry: `noteActivity(sn)` stamps now, `heardMs(sn)` reads it back. */
-export function createActivity() {
+/**
+ * A tiny last-heard registry: `noteActivity(sn)` stamps now, `heardMs(sn)` reads it back. `onNote(sn)`, when
+ * given, is called after each stamp (availability.mjs re-checks that device's reachability).
+ */
+export function createActivity({ onNote } = {}) {
   const heard = new Map(); // sn -> ms of the last inbound signal from that device
 
   /** Record that we just heard from `sn` (any inbound event). A falsy serial is ignored. */
   function noteActivity(sn) {
     if (!sn) return;
     heard.set(sn, Date.now());
+    onNote?.(sn);
   }
 
   /** When the bridge last heard from `sn`, in ms, or `undefined` if never. */

@@ -23,6 +23,7 @@ import { installConsoleTimestamps } from "./src/log-time.mjs";
 import { loadBridgeId } from "./src/bridge-id.mjs";
 import { createState } from "./src/state.mjs";
 import { createActivity } from "./src/activity.mjs";
+import { createAvailability } from "./src/availability.mjs";
 import { createEufy } from "./src/client.mjs";
 import { createFaces } from "./src/faces.mjs";
 import { createDeviceView } from "./src/device-view.mjs";
@@ -70,7 +71,8 @@ const ctx = { ...config, eufy, state, bridgeId: loadBridgeId(cfg.bridgeIdFile) }
 
 // Per-device "last heard locally" clock: any inbound event stamps the device alive, so liveness can trust
 // local activity over the cloud `lastSeen` (which lies for devices that report locally, not to the cloud).
-const activity = createActivity();
+// Hearing from a device re-checks its reachability (availability.mjs).
+const activity = createActivity({ onNote: (sn) => ctx.checkAvailability?.(sn) });
 ctx.noteActivity = activity.noteActivity;
 ctx.heardMs = activity.heardMs;
 
@@ -80,6 +82,7 @@ Object.assign(
   ctx,
   createFaces(ctx),
   createDeviceView(ctx),
+  createAvailability(ctx),
   createWarmup(ctx),
   createStreamIdle(ctx),
   createWatchdog(ctx),

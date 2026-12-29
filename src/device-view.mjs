@@ -311,13 +311,20 @@ export function createDeviceView(ctx) {
     return [...reported, ...writeOnly, ...storage];
   }
 
+  /** The summary's liveness facts for one SDK Device, read from state already held (no device traffic). */
+  function livenessOf(dev) {
+    const m = dev.describe();
+    return liveness(m.sn, stationOf(dev, m.sn).stationSn, activityWindowMs(eufy, m));
+  }
+
   async function deviceList() {
     const devices = await eufy.getDevices();
     ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
+    ctx.trackAvailability?.(devices); // which devices availability.mjs watches for reachability flips
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),
     );
   }
 
-  return { describeDevice, propertyState, propertySpecs, decodedProperties, deviceList };
+  return { describeDevice, propertyState, propertySpecs, decodedProperties, deviceList, livenessOf };
 }

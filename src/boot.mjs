@@ -100,6 +100,14 @@ export function createBoot(ctx, spawnProcess = spawn) {
       // A command ack = the device/station answered the bridge, so it is reachable. The ack info carries
       // the acked device's serial as `sn` (ff09/mqtt-dp/aiot routers all stamp it); skip if absent.
       eufy.on("commandAck", (info) => ctx.noteActivity?.(info?.sn));
+      // Reachability inputs that change without local activity: a station session opening or closing (re-read
+      // on the next turn, after the SDK has updated its session map), a cloud report, an explicit availability
+      // observation. Each re-check reads held state only (availability.mjs).
+      const checkAllSoon = () => setImmediate(() => ctx.checkAllAvailability?.());
+      eufy.on("p2pConnect", checkAllSoon);
+      eufy.on("p2pClose", checkAllSoon);
+      eufy.on("deviceState", (s) => ctx.checkAvailability?.(s?.sn));
+      eufy.on("availability", (o) => ctx.checkAvailability?.(o?.entity?.sn));
       const registryError = (error) => console.error(`[bridge] go2rtc registry: ${error.message}`);
       eufy.on("deviceAdded", (device) => {
         void ctx.rememberGo2rtcDevice?.(device?.sn).catch(registryError);
@@ -107,6 +115,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
       // The SDK emits removal only after a complete account poll; discovery subsets are preserved.
       eufy.on("deviceRemoved", (device) => {
         void ctx.forgetGo2rtcDevice?.(device?.sn).catch(registryError);
+        ctx.forgetAvailability?.(device?.sn);
       });
       // A guard-mode write the station never confirmed is re-sent (see arming-confirm.mjs).
       ctx.armingConfirm = createArmingConfirm({ eufy, log: (l) => console.log(`[bridge] ${l}`) });
@@ -171,7 +180,12 @@ export function createBoot(ctx, spawnProcess = spawn) {
       } catch {
         console.warn("[bridge] could not start C220 activity subscription");
       }
-      timers.watchdog ??= setInterval(() => void ctx.watchdogTick(), 2 * 60_000);
+      // The same tick re-checks reachability, so a local-activity window that lapses with nothing else
+      // happening still flips `p2pReachable` within two minutes.
+      timers.watchdog ??= setInterval(() => {
+        void ctx.watchdogTick();
+        ctx.checkAllAvailability?.();
+      }, 2 * 60_000);
       if (cfg.streamIdleMs) timers.streamIdle ??= setInterval(() => ctx.streamIdleTick(), 30_000);
       if (cfg.rtspIdleOffMs) timers.rtspIdle ??= setInterval(() => void ctx.rtspIdleSweep(), 60_000);
       console.log(`[bridge] ready — ${summaries.length} devices, ${cams.length} camera stream(s)`);

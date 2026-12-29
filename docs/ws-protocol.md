@@ -608,6 +608,28 @@ Plus a stream-lifecycle event (not a device push):
 Fired when a camera's live P2P feed opens (`active: true`) or is torn down / idle-suspended
 (`active: false`). The device summary also carries the current value as a `streaming` boolean.
 
+And a reachability event, computed by the bridge:
+
+```json
+{ "event": "availabilityChanged", "deviceSn": "EXAMPLE-CAM…", "p2pReachable": false, "lastSeenMs": 1767000000000 }
+{ "event": "availabilityChanged", "deviceSn": "EXAMPLE-CAM…", "p2pReachable": true, "availability": "available" }
+```
+
+Fired when a device's `p2pReachable` or `availability` changes. These are the liveness facts the device summary
+(`devices.list` / `device.state`) carries, so a host can update an online/offline state without polling for them:
+
+- `p2pReachable` is always present here, `true` or `false`. In the summary it is left out when not `true`.
+- `availability` (`"available"` / `"unavailable"`) is present once eufy has reported it explicitly.
+- `lastSeenMs` is when the device last reported to the eufy cloud, when known. A change to it alone does not fire
+  the event, because it moves on every cloud report.
+
+The bridge re-checks a device when it hears from the device, when a station's P2P session opens or closes, when
+the SDK reports a cloud update or an availability observation for it, and every two minutes (so a local-activity
+window that lapses with nothing else happening is noticed). A check reads state the bridge already holds and
+sends nothing to the device. The first check of each device, at boot or when it first appears in the device list,
+records its state without firing, so the event means a change. A host should still read the summary on connect
+for the current values. The online/offline decision stays with the host, as for the summary fields.
+
 ---
 
 ## Sibling HTTP endpoints
