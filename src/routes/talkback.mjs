@@ -29,6 +29,11 @@ export function createTalkbackRoute(ctx, shared) {
       if (talk.codec !== "aac-lc") {
         void talk.stop().catch(() => {});
         dropClient(sn, lease);
+        // The camera plays another codec than the AAC-LC the backchannel sends; say so in the event log too, since
+        // go2rtc only sees its POST closed and logs a broken pipe.
+        ctx.eventLog?.(
+          `/talkback ${sn} refused: the camera plays ${talk.codec ?? "an unknown codec"}, the bridge sends aac-lc`,
+        );
         return json(res, 415, { error: `unsupported talkback codec: ${talk.codec ?? "unknown"}` });
       }
       ctx.eventLog?.(`/talkback ${sn} opened`);
