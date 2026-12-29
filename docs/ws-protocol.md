@@ -238,15 +238,23 @@ _(Requires auth.)_
     { "name": "battery",   "type": "number", "unit": "%",   "kind": "percent", "writable": false },
     { "name": "statusLed", "type": "bool",                                       "writable": true  },
     { "name": "motion",    "type": "bool",                                       "writable": false },
-    { "name": "workingMode","type": "enum",  "writable": true,
-      "enumValues": { "0": "Optimal battery life", "1": "Optimal surveillance", "2": "Custom" } }
+    { "name": "workingMode","type": "enum",  "kind": "enum", "writable": true,
+      "enumValues": { "0": "Optimal battery life", "1": "Optimal surveillance", "2": "Custom" } },
+    { "name": "sirenVolume","type": "number", "kind": "enum", "writable": true,
+      "enumValues": { "1": "Low", "2": "Mid", "3": "High" } }
   ]
 }
 ```
 
-Map an entry to an entity: `writable` + `bool` → **switch**, `enum` → **select** (`enumValues` = raw→label),
-`number` → **number** (`unit`/`kind` for display), everything else → **sensor**. Pair with the live value
-from `state` (same `name`).
+**`type` is the raw wire type** (`bool`, `number`, `string` or `enum`), as the SDK states it: coerce a value
+you write with it. **`kind` is the presentation.** An entry with a non-empty `enumValues` (raw→label) is a
+fixed choice and always carries `kind: "enum"`, whatever its `type`: the same kind of setting can be
+`number` on one property and `string` or `enum` on another. The one exception is `kind: "bitfield"`, whose
+values name bits rather than one choice; it keeps its kind.
+
+Map an entry to an entity: `enumValues` → **select** when `writable`, else a labelled **sensor**;
+`writable` + `bool` → **switch**; `writable` `number` → **number** (`unit`/`kind` for display); everything else
+→ **sensor**. Pair with the live value from `state` (same `name`).
 
 `reported` (eufy-sdk 0.5+) says whether the device has reported that property yet. `false` means it never
 has, so a read-only one would show no value; a host can keep it out of view (the integration creates it
