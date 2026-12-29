@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews, cameraView } from "../camera-views.mjs";
+import { cameraViews, liveViewOptions, cameraView } from "../camera-views.mjs";
 import { json } from "../http-util.mjs";
 
 export function createSnapshotRoute(ctx, { stationCalls } = {}) {
@@ -75,7 +75,8 @@ export function createSnapshotRoute(ctx, { stationCalls } = {}) {
       const device = await eufy.getDevice(sn);
       const cam = device.camera?.();
       if (!cam) return json(res, 404, { error: "no camera on this device" });
-      if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+      const views = cameraViews(cam);
+      if (!views.includes(view)) return json(res, 404, { error: "unsupported camera view", view });
       if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
         return json(res, 404, { error: "unsupported output resolution" });
       // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
@@ -125,7 +126,7 @@ export function createSnapshotRoute(ctx, { stationCalls } = {}) {
       if (wantLive) {
         try {
           ({ jpeg } = await cam.snapshotLive(
-            view === 0 && !outputResolution ? undefined : { view, ...(outputResolution ? { outputResolution } : {}) },
+            outputResolution ? { view, outputResolution } : liveViewOptions(views, view),
           ));
           fromLive = Boolean(jpeg);
           if (!jpeg) {

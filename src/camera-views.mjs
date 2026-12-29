@@ -3,6 +3,11 @@ export function cameraViews(camera) {
   return camera?.views?.() ?? [0];
 }
 
+/** With several lenses the SDK can interpret an omitted view as all lenses together. */
+export function liveViewOptions(views, view) {
+  return view === 0 && views.length === 1 ? undefined : { view };
+}
+
 /** The go2rtc stream for recorders: the primary view's video without the instant-start stand-in. */
 export function recorderStreamId(sn) {
   return `${sn}_live`;
@@ -47,7 +52,7 @@ export function validView(view) {
   return Number.isSafeInteger(view) && view >= 0;
 }
 
-/** One canonical integer query selector; omission preserves the SDK's default selection. */
+/** One canonical integer query selector; omission selects the bridge's primary view. */
 export function requestedView(params) {
   const values = params.getAll("view");
   if (!values.length) return 0;
