@@ -155,9 +155,6 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
   `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
 - `canReboot` is `true` on HomeBase/station devices and on standalone cameras (a camera that is its own station),
   which accept `device.reboot`. A camera attached to a HomeBase is `false`: restarting it would restart its base.
-- `canToss` is `true` on a dog camera that accepts the `toss` action (see `device.action`). The `treat` capability
-  alone is not the answer: a model the SDK has not verified the toss on carries it too, with only its last-toss
-  reading. A host gates its toss controls on `canToss`.
 - A device that failed to resolve appears as `{ "sn": "…", "error": "…" }`.
 
 #### Decoded readings (additive, schema 1)
@@ -409,7 +406,8 @@ the doorbell does not confirm playback. While a `/stream` for the doorbell is li
 stream's session, as PTZ commands do, and the play rides the stream already running instead of opening a second
 one.
 
-`toss` is carried by a dog camera whose summary has `canToss: true`. The SDK submits it **once**: one
+`toss` is carried by a dog camera whose summary's `actions.treat` lists it; the SDK offers it only where it
+confirmed the toss, so a `treat` camera without it only reports its last toss. The SDK submits it **once**: one
 sequence, repeated only until the camera acknowledges it, and not sent at all if it cannot go out soon after
 it is requested. `ok: true` means the command was handed to the bridge's local transport, not that a treat
 landed, and a failed call is never retried — neither here nor in the SDK — because a repeat is a second

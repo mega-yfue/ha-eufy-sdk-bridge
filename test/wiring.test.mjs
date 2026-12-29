@@ -243,14 +243,6 @@ test("device view: canReboot on a standalone camera, not on one behind a HomeBas
   httpServer.close();
 });
 
-test("device view: canToss only where the SDK's treat surface offers toss", async () => {
-  const { ctx, httpServer } = buildCtx();
-  assert.equal((await ctx.describeDevice("DOGCAM1")).canToss, true);
-  assert.equal((await ctx.describeDevice("DOGCAM2")).canToss, false); // `treat` without `toss`
-  assert.equal((await ctx.describeDevice("CAM1")).canToss, false); // no `treat` at all
-  httpServer.close();
-});
-
 test("auth state machine: pending → ok → reauth", () => {
   const { ctx, state } = buildCtx();
   assert.deepEqual(ctx.authStatus(), { state: "pending" });

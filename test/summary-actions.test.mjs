@@ -46,3 +46,26 @@ test("a setter of the capability's own read is left out; device.set writes it", 
   ]).describeDevice("CAM1");
   assert.deepEqual(rec.actions, { camera: ["talkback", "setSomethingElse"] });
 });
+
+test("a dog camera lists toss under treat only where the SDK offers it", async () => {
+  const offered = await view([
+    {
+      capability: "treat",
+      accessor: "treat",
+      reads: [{ accessor: "lastTossAt" }],
+      actions: [{ name: "toss" }],
+      undescribedActions: [],
+    },
+  ]).describeDevice("CAM1");
+  assert.deepEqual(offered.actions, { treat: ["toss"] });
+  const readOnly = await view([
+    {
+      capability: "treat",
+      accessor: "treat",
+      reads: [{ accessor: "lastTossAt" }],
+      actions: [],
+      undescribedActions: [],
+    },
+  ]).describeDevice("CAM1");
+  assert.deepEqual(readOnly.actions, {});
+});
