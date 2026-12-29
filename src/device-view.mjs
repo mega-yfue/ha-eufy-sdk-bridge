@@ -61,6 +61,7 @@ export function createDeviceView(ctx) {
           })),
         )
       : undefined;
+    const actions = availableActions(m);
     const primary = views?.find((view) => view.view === 0);
     return {
       sn: m.sn,
@@ -69,6 +70,7 @@ export function createDeviceView(ctx) {
       modelName: m.modelName, // product display name (e.g. "Indoor Cam Pan & Tilt")
       codec: m.codec,
       capabilities: m.capabilities,
+      actions,
       state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
       ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
@@ -85,10 +87,11 @@ export function createDeviceView(ctx) {
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
       power: isCamera ? (onBatteryPower(eufy, m.sn, m.model, m.capabilities) ? "battery" : "wired") : undefined,
-      canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
+      // canTalk and canCalibrate predate `actions` and are read off it; they stay for hosts that read them.
+      canTalk: isCamera ? (actions.camera ?? []).includes("talkback") : undefined,
       // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
       // turns it into a Calibrate button, sent as `device.action` `calibrate`.
-      canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
+      canCalibrate: m.capabilities.includes("ptz") ? (actions.ptz ?? []).includes("calibrate") : undefined,
       // A HomeBase, or a camera that is its own station: the SDK's reboot() restarts whatever owns the P2P
       // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
       // Drives a Reboot button in HA.
@@ -165,6 +168,27 @@ export function createDeviceView(ctx) {
    */
   function readSurfaces(manifest) {
     return (manifest.details ?? []).filter((cap) => typeof cap.accessor === "string" && cap.accessor);
+  }
+
+  /**
+   * Each capability's callable actions on this device, by accessor, as the SDK's manifest lists them now: a
+   * `device.action` name a host can offer a control for. The SDK installs an action only where the device has it,
+   * and re-resolves that as the device reports, so the list follows the device: `ptz` lists `zoom` on a camera in
+   * its single view and not in its split view. A setter of the capability's own read is left out (device.set
+   * writes it), and so is a capability with no actions left.
+   */
+  function availableActions(manifest) {
+    return Object.fromEntries(
+      readSurfaces(manifest)
+        .map((cap) => {
+          // A setter of one of the capability's own reads is a property write, which device.set already covers.
+          const reads = new Set((cap.reads ?? []).map((r) => r.accessor));
+          const setter = (name) => /^set[A-Z]/.test(name) && reads.has(name[3].toLowerCase() + name.slice(4));
+          const names = [...(cap.actions ?? []).map((a) => a.name), ...(cap.undescribedActions ?? [])];
+          return [cap.accessor, names.filter((name) => !setter(name))];
+        })
+        .filter(([, names]) => names.length > 0),
+    );
   }
 
   /** Read only the getters named by the SDK manifest; never invoke an action or setter. */

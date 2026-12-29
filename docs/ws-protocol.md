@@ -134,7 +134,14 @@ Every device the account exposes. _(Requires `auth.state == "ok"`.)_
 - `power` (cameras/doorbells only) is `"battery"` or `"wired"`, decided the way the SDK decides it for its own
   live-media budget. The `battery` capability alone is not the answer: mains-only models (the T8410 above) still
   carry it.
+- `canTalk` and `canCalibrate` predate `actions` and say the same as `camera` listing `talkback` and `ptz` listing
+  `calibrate`; they stay for hosts that read them.
 - `canTalk` (cameras/doorbells only) is `true` when the SDK exposes `camera().talkback` for the device, meaning `POST /talkback/<sn>` and the go2rtc `#backchannel=1` source are available.
+- `actions` maps each capability's accessor to the actions it offers on this device right now, as the SDK's
+  manifest lists them, e.g. `{ "ptz": ["left", "right", "calibrate", "zoom", …], "camera": ["talkback", …] }`. Each
+  name is a `device.action` the device accepts. The SDK lists an action only where the device has it and re-resolves
+  that as the device reports, so a host should offer a control where its action is listed rather than by model or
+  by a dedicated flag. `ptz` lists `zoom` on a camera in single view and drops it in split view, as the app does.
 - `canCalibrate` (pan/tilt cameras only) is `true` when the SDK exposes `ptz().calibrate` for the device, meaning
   `device.action` `calibrate` recalibrates its pan and tilt motors: the camera sweeps its range and returns. It is
   `false` on a pan/tilt camera whose app calibrates another way, and on an SDK without the action.
