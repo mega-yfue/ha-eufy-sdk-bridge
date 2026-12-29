@@ -69,6 +69,10 @@ export function createHttpHandler(ctx) {
         streamIdleMs: cfg.streamIdleMs, // 0 = idle auto-off disabled
         pushConnected: flags.pushConnected, // FCM push channel — events (motion/doorbell/…) ride this
         pushIdleSec: flags.pushConnected ? 0 : Math.round((Date.now() - flags.pushSince) / 1000),
+        // Push data messages since boot, and seconds since the last (null before the first): a connected channel
+        // with 0 messages carries nothing; messages without events point at decoding instead (see `push undecoded:`).
+        pushMessages: flags.pushMessages ?? 0,
+        lastPushAgoSec: flags.lastPushAt ? Math.round((Date.now() - flags.lastPushAt) / 1000) : null,
         imageVault: flags.imageVault, // v8 "Last event" decode status; absent until a v8 cover is met
       });
     }

@@ -4,7 +4,7 @@
 // kicked off after `ready` so they don't hold up serving.
 import { spawn } from "node:child_process";
 import { writeGo2rtcConfig } from "../go2rtc-config.mjs";
-import { createUndecodedPushTrace, pushFieldSummary, pushObjectsShape } from "./push-trace.mjs";
+import { createUndecodedPushTrace, notePushMessage, pushFieldSummary, pushObjectsShape } from "./push-trace.mjs";
 import { createArmingConfirm } from "./arming-confirm.mjs";
 import { RECORD_TRIGGER_PERSON } from "./config.mjs";
 import { withArmingMode } from "./arming-mode.mjs";
@@ -97,6 +97,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
         eufy.on("pushRaw", (raw) => undecoded.onRaw(raw));
         eufy.on("push", () => undecoded.onPush());
       }
+      eufy.on("pushRaw", () => notePushMessage(flags));
       eufy.on("push", (ev) => {
         ctx.noteActivity?.(ev?.deviceSn); // a push = the device is alive right now (cloud lastSeen may lie)
         ctx.noteRecording?.(ev); // the recording a detection named, for /clip
