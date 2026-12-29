@@ -232,6 +232,7 @@ export function createWsServer(ctx, httpServer) {
           // Capability surfaces that expose actions. Add more accessors here as needed.
           const ptz = dev.ptz?.();
           const siren = dev.siren?.();
+          const doorbell = dev.doorbell?.();
           const surfaces = [
             dev.smartLight?.(),
             dev.camera?.(),
@@ -244,6 +245,8 @@ export function createWsServer(ctx, httpServer) {
             // written elsewhere, on this action).
             dev.vacuumClean?.(),
             dev.locate?.(),
+            // Doorbell: `quickResponses()` lists the stored quick responses, `playQuickResponse(voiceId)` plays one.
+            doorbell,
           ].filter(Boolean);
           // A dotted action walks a sub-API namespace: `preset.goto` is `ptz().preset().goto(id)`.
           // Every segment before the leaf ANSWERS — it hands back the namespace without acting — so it
@@ -255,11 +258,15 @@ export function createWsServer(ctx, httpServer) {
           // connected and has the camera awake. The control client keeps a session of its own, and on a
           // battery camera over 4G that one has usually dropped (idle) or the camera slept: reconnecting
           // takes ~30 s, past the caller's reply timeout, so the camera seemed not to turn at all.
+          // A doorbell action goes the same way: `playQuickResponse` attaches to the client's live pull (the
+          // doorbell plays only while live), and on the stream's client that is the pull already running, where
+          // the control client would open a second live stream to a doorbell that is already streaming.
           let via = "";
-          if (target && target === ptz) {
-            const livePtz = (await liveDeviceFor(msg.sn))?.ptz?.();
-            if (typeof livePtz?.[path[0] ?? leaf] === "function") {
-              target = livePtz;
+          const liveAccessor = target && target === ptz ? "ptz" : target && target === doorbell ? "doorbell" : null;
+          if (liveAccessor) {
+            const liveSurface = (await liveDeviceFor(msg.sn))?.[liveAccessor]?.();
+            if (typeof liveSurface?.[path[0] ?? leaf] === "function") {
+              target = liveSurface;
               via = " via the live stream's session";
             }
           }
