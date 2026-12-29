@@ -730,6 +730,12 @@ live bursts; requests that share one camera's live source share one call. At the
 
 Unset (`0`, the default), nothing is capped.
 
+On wired T8E00 (views 0 and 1) and T8P10 (view 0) cameras attached to a T8N00, the video-only
+stream (for example, a camera listed in `NO_AUDIO`) spaces bursts using the camera timestamps.
+The first live picture goes out immediately. Later frames may wait up to 400 ms from SDK arrival
+so FFmpeg can tell them apart. Missing or implausible timing starts the clock over. Streams configured
+with live audio and requests for an alternate output size keep their original timing.
+
 ### Recorder stream (`<sn>_live`)
 
 `GET /stream/<sn>?instant=0` skips instant start for that request only: no kept keyframe, no stand-in

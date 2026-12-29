@@ -426,3 +426,40 @@ test("a failed open does not drop the client under a request still streaming on 
     await t.close();
   }
 });
+
+test("only wired, video-only cameras on the supported NVR path request timestamped frames", async (ctx) => {
+  const t = await setup();
+  ctx.after(t.close);
+  for (const [model, stationSn, tier, audio, expected] of [
+    ["T8E00", "T8N00-test", "wired", false, true],
+    ["T8P10", "T8N00-test", "wired", false, true],
+    ["T8E00", "T8N00-test", "wired", true, false],
+    ["T8E00", "T8N00-test", "battery", false, false],
+    ["T8E00", "T8N00-test", undefined, false, false],
+    ["T8E00", "OTHER", "wired", false, false],
+    ["OTHER", "T8N00-test", "wired", false, false],
+  ]) {
+    let options;
+    t.ctx.cfg.noAudio = audio ? [] : ["CAM1"];
+    t.lease = Promise.resolve({
+      powerTierOf: () => tier,
+      getDevice: async () => ({
+        stationSn,
+        describe: () => ({ model, capabilities: ["camera"] }),
+        camera: () => ({
+          openReadable: async (opts) => {
+            options = opts;
+            const feed = new PassThrough({ objectMode: !!opts?.objectMode });
+            feed.end(opts?.objectMode ? { frame: { data: KEY, sourceTimestamp: 100 }, timestampMs: Date.now() } : KEY);
+            return feed;
+          },
+        }),
+      }),
+    });
+    const out = await settled(pull(t));
+    assert.equal(out.ended, true);
+    assert.deepEqual(Buffer.concat(out.chunks), KEY);
+    assert.equal(!!options?.objectMode, expected);
+    assert.equal(!!options?.arrivalTime, expected);
+  }
+});
