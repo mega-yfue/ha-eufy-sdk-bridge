@@ -112,8 +112,9 @@ the add-on's "Use a dedicated eufy account" section), and run only one bridge pe
 
 If the bridge's session was bumped and the automatic re-login needs 2FA, finish the verification
 from Home Assistant: the integration shows a re-authentication prompt (Settings → Devices &
-services). Using a dedicated account (see above) avoids most of these. An SDK fix that stops
-repeated automatic re-login attempts is in
+services). The same prompt appears when opening a live view finds the saved session expired. Events
+stop until the code is entered. If several codes arrive, enter the newest. Using a dedicated account
+(see above) avoids most of these. An SDK fix that stops repeated automatic re-login attempts is in
 [eufy-sdk#432](https://github.com/mega-yfue/eufy-sdk/pull/432).
 
 ## The bridge is connected but no events arrive

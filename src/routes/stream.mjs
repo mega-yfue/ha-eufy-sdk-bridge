@@ -2,7 +2,7 @@
 // disconnecting stops it.
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isSupersededStreamClient } from "../../streams.mjs";
+import { isSignInNeeded, isSupersededStreamClient } from "../../streams.mjs";
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "../live-still.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
@@ -27,7 +27,7 @@ const STREAM_CONSUMER_LOG_MS = Number(process.env.BRIDGE_STREAM_CONSUMER_LOG_MS 
 
 export function createStreamRoute(ctx, shared) {
   const { cfg, eventImageDir } = ctx;
-  const { openStreamClient, dropClient, deviceModel } = shared;
+  const { openStreamClient, dropClient, deviceModel, mustSignInFirst } = shared;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = shared;
   const { openFeeds, failedLeases, dropWhenIdle } = shared;
 
@@ -137,6 +137,9 @@ export function createStreamRoute(ctx, shared) {
       return json(res, 503, {
         error: `stream backing off after a failed open (${ctx.state.streamBackoff?.get(sn)?.reason ?? "unknown error"}) — retry in ${Math.ceil(backoff / 1000)}s`,
       });
+    // Refused before it is primed: go2rtc retries a source that fails to open ever more slowly, down to once a
+    // minute, but reconnects every second to one that opened and ended.
+    if (mustSignInFirst(sn)) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus?.() });
     // The viewer can leave while the session is still opening (login, P2P connect, warm-up). Watch for
     // that from the start: a feed opened for nobody would hold the camera's live source open and report
     // it as streaming until the idle timeout.
@@ -354,6 +357,12 @@ export function createStreamRoute(ctx, shared) {
         // Our client was dropped (or the bridge is shutting down) before its login finished: nothing was
         // opened and the camera did not fail, so neither arm the backoff nor drop the client that replaced it.
         if (isSupersededStreamClient(e)) return fail(503, { error: String(e?.message ?? e) });
+        // The user has to sign in first (see openStreamClient). The camera did not fail, so no backoff: its stream
+        // opens again right after. And no retry, which would only have eufy send another code.
+        if (isSignInNeeded(e)) {
+          ctx.eventLog?.(`/stream ${sn} → not opened: eufy needs the user to sign in (${e.login?.status})`);
+          return fail(503, { error: "not authenticated", auth: ctx.authStatus?.() });
+        }
         const reason = String(e?.message ?? e);
         // A failed attempt has usually woken a sleeping camera (it answers the cloud lookup only once it is
         // up), so try again at once — on a fresh session — before failing the request.

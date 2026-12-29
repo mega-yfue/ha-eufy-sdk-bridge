@@ -10,6 +10,9 @@ export function createWatchdog(ctx) {
 
   async function watchdogTick() {
     if (!flags.ready || flags.recovering) return;
+    // Push stays down until the user has answered a 2FA or captcha step. Logging in here would only replace the code
+    // they are about to enter with another, and the exit below would leave nothing to take it.
+    if (ctx.signInPending?.()) return;
     const pushDeadMs = flags.pushConnected ? 0 : Date.now() - flags.pushSince;
     if (pushDeadMs < PUSH_STALL_MS) return;
     flags.recovering = true;
