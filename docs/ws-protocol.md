@@ -747,11 +747,18 @@ live bursts; requests that share one camera's live source share one call. At the
 
 Unset (`0`, the default), nothing is capped.
 
-On wired T8E00 (views 0 and 1) and T8P10 (view 0) cameras attached to a T8N00, the video-only
-stream (for example, a camera listed in `NO_AUDIO`) spaces bursts using the camera timestamps.
-The first live picture goes out immediately. Later frames may wait up to 400 ms from SDK arrival
-so FFmpeg can tell them apart. Missing or implausible timing starts the clock over. Streams configured
-with live audio and requests for an alternate output size keep their original timing.
+On wired T8E00 (views 0 and 1), T8P00 and T8P10 (view 0) cameras attached to a T8N00, the bridge spaces
+bursts using the camera timestamps, because a large keyframe holds up the sound and the picture behind it:
+
+- With live audio, `/stream` and `/audio` send every frame at its camera time plus 400 ms, on one common
+  clock, so both stay in sync. The live view is that much later. A frame that is later than this goes out at
+  once. `/audio` needs an SDK that stamps the NVR's audio frames (0.9.0); with an older one its frames are
+  only delayed like the picture.
+- Video-only (for example, a camera listed in `NO_AUDIO`), the first live picture goes out immediately.
+  Later frames may wait up to 400 ms from SDK arrival so FFmpeg can tell them apart. Missing or implausible
+  timing starts the clock over.
+
+Requests for an alternate output size keep their original timing.
 
 ### Recorder stream (`<sn>_live`)
 
@@ -789,6 +796,8 @@ frame would hold every viewer's `DESCRIBE` past its 5 s deadline. A camera never
 first frame and answers `404` if it lacks an AAC-LC ADTS header, even when the codec says `aac-lc`.
 If the bridge already sent silence and the live format differs or is unsupported, it ends the connection.
 When go2rtc reconnects, the bridge primes with the new format or waits for audio and can answer `404`.
+A primed `/audio` whose camera sends video but no audio stays open and silent until audio arrives or the video ends
+(a T8N00 sends audio for three live views at once, a fourth has none).
 
 ### `restreamAudio`
 

@@ -6,6 +6,7 @@ import { isSignInNeeded, isSupersededStreamClient } from "../../streams.mjs";
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "../live-still.mjs";
 import { restreamCarriesLiveAudio } from "../../go2rtc-config.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
+import { createLiveClock } from "../live-clock.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
 import { placeholderFor } from "../stream-placeholder.mjs";
 import { modelVideoCodec } from "../camera-codecs.mjs";
@@ -61,6 +62,13 @@ export function createStreamRoute(ctx, shared) {
     } catch {
       /* go2rtc API unreachable — the immediate-requester line is the fallback */
     }
+  }
+
+  // One clock per live view: its /stream and /audio send by the same one (see live-clock.mjs).
+  const liveClocks = new Map(); // source id -> clock
+  function liveClock(id) {
+    if (!liveClocks.has(id)) liveClocks.set(id, createLiveClock());
+    return liveClocks.get(id);
   }
 
   // How many consumers go2rtc lists for a stream, or null when go2rtc cannot be asked (disabled, not ready).
@@ -267,17 +275,20 @@ export function createStreamRoute(ctx, shared) {
                 void rememberAudioFormat(eventImageDir, source.id, bytes);
               }
             : undefined;
+        // Only these wired NVR views have verified millisecond timestamps.
+        const stamped =
+          !outputResolution &&
+          dev.stationSn?.startsWith("T8N00") &&
+          ((desc?.model === "T8E00" && view < 2) || (["T8P00", "T8P10"].includes(desc?.model) && view === 0)) &&
+          client.powerTierOf?.(sn) === "wired";
+        const clock = stamped && restreamCarriesLiveAudio(cfg, sn) ? liveClock(source.id) : undefined;
         const openFeed =
           kind === "audio"
-            ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
+            ? cam?.live &&
+              (async (opts) => openAdts(await cam.live(opts), { primed: Boolean(audioFormat), until: res, clock }))
             : liveFeedOpener(cam, {
-                // Only these wired NVR views have verified millisecond timestamps. Audio has its own clock.
-                pace:
-                  !outputResolution &&
-                  !restreamCarriesLiveAudio(cfg, sn) &&
-                  dev.stationSn?.startsWith("T8N00") &&
-                  ((desc?.model === "T8E00" && view < 2) || (desc?.model === "T8P10" && view === 0)) &&
-                  client.powerTierOf?.(sn) === "wired",
+                pace: stamped,
+                clock,
                 ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res, go2rtcName) } : {}),
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });

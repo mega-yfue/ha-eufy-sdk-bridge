@@ -447,13 +447,14 @@ test("a failed open does not drop the client under a request still streaming on 
   }
 });
 
-test("only wired, video-only cameras on the supported NVR path request timestamped frames", async (ctx) => {
+test("only wired cameras on the supported NVR path request timestamped frames", async (ctx) => {
   const t = await setup();
   ctx.after(t.close);
   for (const [model, stationSn, tier, audio, expected] of [
     ["T8E00", "T8N00-test", "wired", false, true],
     ["T8P10", "T8N00-test", "wired", false, true],
-    ["T8E00", "T8N00-test", "wired", true, false],
+    ["T8E00", "T8N00-test", "wired", true, true],
+    ["T8P00", "T8N00-test", "wired", true, true],
     ["T8E00", "T8N00-test", "battery", false, false],
     ["T8E00", "T8N00-test", undefined, false, false],
     ["T8E00", "OTHER", "wired", false, false],
