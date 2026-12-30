@@ -1,9 +1,10 @@
 // POST /talkback/<sn> over a real loopback HTTP connection.
 //
 // - Non-loopback clients are rejected with 403.
-// - A camera whose SDK camera().talkback is absent answers 404 and drops its lease.
+// - A camera whose SDK camera().talkback is absent answers 404.
 // - Forwards incoming audio chunks to talk.write(), calls talk.end() on request end, and answers 200 on finished.
-// - An early client close stops talkback and drops the lease.
+// - An early client close stops talkback.
+// - The client it shares with the camera's video is dropped only when talk failed and no feed is streaming on it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -24,15 +25,22 @@ async function until(cond, what) {
   assert.fail(`timed out waiting for: ${what}`);
 }
 
-async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
+async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl, talkError } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" });
   const state = createState();
   state.flags.ready = true;
-  const t = { state, talks: [], dropped: [], events: [] };
+  const t = { state, talks: [], feeds: [], dropped: [], events: [] };
 
   const camera = {
+    openReadable: async () => {
+      const feed = new PassThrough();
+      feed.write(Buffer.from("video"));
+      t.feeds.push(feed);
+      return feed;
+    },
     ...(hasTalkback && {
       talkback: async () => {
+        if (talkError) throw talkError;
         const talk = new EventEmitter();
         talk.codec = codec;
         talk.chunks = [];
@@ -60,6 +68,8 @@ async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
     }),
   };
 
+  // One lease per camera, as streams.mjs caches it.
+  const client = Promise.resolve({ getDevice: async () => ({ camera: () => camera }) });
   const ctx = {
     ...config,
     state,
@@ -69,7 +79,7 @@ async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
     noteStreamFailure: () => {},
     streamBackoffMs: () => 0,
     dropStreamClient: (sn) => void t.dropped.push(sn),
-    streamClientFor: async () => ({ getDevice: async () => ({ camera: () => camera }) }),
+    streamClientFor: () => client,
   };
 
   const handler = createHttpHandler(ctx);
@@ -77,17 +87,21 @@ async function setup({ hasTalkback = true, codec = "aac-lc", writeImpl } = {}) {
   const server = http.createServer((req, res) => void handler(req, res));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.port = server.address().port;
-  t.close = () => new Promise((r) => server.close(r));
+  t.close = () =>
+    new Promise((r) => {
+      server.close(r);
+      server.closeAllConnections();
+    });
   return t;
 }
 
-test("POST /talkback/:sn returns 404 when camera().talkback is absent and drops the lease", async (t) => {
+test("POST /talkback/:sn returns 404 when camera().talkback is absent", async (t) => {
   const s = await setup({ hasTalkback: false });
   t.after(s.close);
 
   const res = await fetch(`http://127.0.0.1:${s.port}/talkback/CAM1`, { method: "POST", body: "abc" });
   assert.equal(res.status, 404);
-  assert.deepEqual(s.dropped, ["CAM1"]);
+  assert.deepEqual(s.dropped, []);
 });
 
 test("POST /talkback/:sn rejects non-loopback requests with 403", async (t) => {
@@ -139,10 +153,10 @@ test("POST /talkback/:sn forwards chunks, calls end() on request end, and respon
   assert.deepEqual(JSON.parse(body), { ok: true });
   assert.equal(Buffer.concat(s.talks[0].chunks).toString(), "chunk1chunk2");
   assert.equal(s.talks[0].stops, 1);
-  assert.deepEqual(s.dropped, ["CAM1"]);
+  assert.deepEqual(s.dropped, []);
 });
 
-test("POST /talkback/:sn stops talkback and drops the lease on an early client close", async (t) => {
+test("POST /talkback/:sn stops talkback on an early client close, and keeps the client", async (t) => {
   const s = await setup({ hasTalkback: true });
   t.after(s.close);
 
@@ -152,11 +166,12 @@ test("POST /talkback/:sn stops talkback and drops the lease on an early client c
   await until(() => s.talks.length === 1 && s.talks[0].chunks.length > 0, "talkback opened and chunk received");
 
   req.destroy();
-  await until(() => s.talks[0].stops === 1 && s.dropped.includes("CAM1"), "talkback stopped and lease dropped");
+  await until(() => s.talks[0].stops === 1, "talkback stopped");
+  assert.deepEqual(s.dropped, []);
   assert.equal(s.talks[0].ended, false);
 });
 
-test("POST /talkback/:sn rejects non-aac-lc codecs with 415, stops talkback, and drops the lease", async (t) => {
+test("POST /talkback/:sn rejects non-aac-lc codecs with 415 and stops talkback", async (t) => {
   const s = await setup({ hasTalkback: true, codec: "aac-eld" });
   t.after(s.close);
 
@@ -167,7 +182,7 @@ test("POST /talkback/:sn rejects non-aac-lc codecs with 415, stops talkback, and
   assert.deepEqual(s.events, ["/talkback CAM1 refused: the camera plays aac-eld, the bridge sends aac-lc"]);
   assert.equal(s.talks.length, 1);
   assert.equal(s.talks[0].stops, 1);
-  assert.deepEqual(s.dropped, ["CAM1"]);
+  assert.deepEqual(s.dropped, []);
 });
 
 test("POST /talkback/:sn pipes through talk.writable() so backpressure pauses the request until drained", async (t) => {
@@ -210,4 +225,60 @@ test("POST /talkback/:sn pipes through talk.writable() so backpressure pauses th
   req.end();
   await until(() => s.talks[0].ended === true, "writable() final ended talkback");
   s.talks[0].emit("finished");
+});
+
+/** Start talking to CAM1. */
+async function talk(s) {
+  const req = http.request({ host: "127.0.0.1", port: s.port, path: "/talkback/CAM1", method: "POST" });
+  req.on("error", () => {});
+  req.write(Buffer.from("one"));
+  await until(() => s.talks[0]?.chunks.length === 1, "talk is open");
+  return req;
+}
+
+/** Watch CAM1's video, answering the response once its first bytes arrived. */
+const watch = (s) =>
+  new Promise((resolve, reject) => {
+    const req = http.get({ host: "127.0.0.1", port: s.port, path: "/stream/CAM1?instant=0" }, (res) => {
+      res.on("error", () => {});
+      res.once("data", () => resolve(res));
+    });
+    req.on("error", reject);
+  });
+
+test("a frame over the speaker's length limit is skipped, and the talk goes on", async (t) => {
+  const s = await setup();
+  t.after(s.close);
+  const req = await talk(s);
+  s.talks[0].emit("error", new Error("talkback: frame of 660 B exceeds the device's 640 B limit"));
+  req.write(Buffer.from("two"));
+  await until(() => s.talks[0].chunks.length === 2, "audio after it is still sent");
+  assert.equal(s.talks[0].stops, 0);
+  req.destroy();
+  await until(() => s.talks[0].stops === 1, "talk stopped");
+  assert.equal(s.events.at(-1), "/talkback CAM1 closed (6B, 1 oversized frames skipped)");
+});
+
+test("a talk that fails drops the client, but not under a running video until that ends", async (t) => {
+  const alone = await setup();
+  t.after(alone.close);
+  await talk(alone);
+  alone.talks[0].emit("error", new Error("the session closed"));
+  await until(() => alone.talks[0].stops === 1, "talk stopped");
+  assert.deepEqual(alone.dropped, ["CAM1"]);
+
+  for (const talkError of [undefined, new Error("could not start")]) {
+    const s = await setup({ talkError });
+    t.after(s.close);
+    const video = await watch(s);
+    if (talkError) await fetch(`http://127.0.0.1:${s.port}/talkback/CAM1`, { method: "POST", body: "one" });
+    else {
+      await talk(s);
+      s.talks[0].emit("error", new Error("the session closed"));
+      await until(() => s.talks[0].stops === 1, "talk stopped");
+    }
+    assert.deepEqual(s.dropped, []);
+    video.destroy();
+    await until(() => s.dropped.length === 1, "dropped once the video ended");
+  }
 });
