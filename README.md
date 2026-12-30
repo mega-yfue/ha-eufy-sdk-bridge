@@ -73,6 +73,15 @@ or with Compose (`cp .env.example .env` first): `docker compose up -d`.
 [docs/docker-compose.md](./docs/docker-compose.md) · **WS protocol:** [docs/ws-protocol.md](./docs/ws-protocol.md) ·
 **Troubleshooting:** [docs/troubleshooting.md](./docs/troubleshooting.md)
 
+## Optional motion history configuration
+
+| Env var                       | Default | Meaning                                                                                           |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `EUFY_MOTION_HISTORY_POLL_MS` | off     | T8910 motion recovery on P2P HomeBase 3; minimum 30000 ms, start at 60000 ms. RTC routes skipped. |
+
+See the [configuration reference](./docs/docker-compose.md#optional-t8910-local-motion-history)
+for latency and shared database lock limitations.
+
 ## Where it fits
 
 | Repo                                                                  | Role                                          |

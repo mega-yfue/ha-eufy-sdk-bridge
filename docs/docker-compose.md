@@ -106,6 +106,7 @@ only; see [recorder stream](./ws-protocol.md#recorder-stream-sn_live).
 | `BRIDGE_PORT`                      | `3000`                          | WS/HTTP control port                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `EUFY_NVR_PERSON_HISTORY`          | off                             | set to `1` to let every client of the bridge read which people a station recognised in its recordings ([`device.personHistory`](./ws-protocol.md#devicepersonhistory)). Use it on a trusted network only                                                                                                                                                                                                                                                                                                                                           |
 | `EUFY_POLL_MS`                     | `600000` (10 min)               | how often the bridge polls the cloud for device state; `0` disables. Also changeable live from the HA integration / the `config.set` WS command                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `EUFY_MOTION_HISTORY_POLL_MS`      | off                             | optional T8910 motion history polling in ms; off by default, minimum 30000, start with 60000; P2P HomeBase 3 only                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `EUFY_SESSION`                     | `/app/data/.eufy-session.json`  | where the login token is persisted (the FCM push registration is persisted beside it as `.eufy-fcm.json`, so restarts reconnect instead of re-registering)                                                                                                                                                                                                                                                                                                                                                                                         |
 | `BRIDGE_OPENUDID`                  | — (derived from email)          | distinct per-install device identity. Leave unset for a single bridge. Set a **unique** value per bridge if you run more than one on the same account — otherwise they share an identity and displace each other's session / split push delivery                                                                                                                                                                                                                                                                                                   |
 | `EUFY_VAULT_PASSWORD`              | — (off)                         | your Local Advanced Encryption (vault) password from the eufy app. Only needed when a HomeBase camera's "Last event" image comes back as v8 (log: `starts "v8_eufysecurity:"`); the bridge then decodes it with your account's vault key. Never logged. Needs an SDK with `decodeV8Image`                                                                                                                                                                                                                                                          |
@@ -192,3 +193,27 @@ See [`ws-protocol.md`](./ws-protocol.md) for the full WebSocket protocol.
 - **Not host networking?** WebRTC needs UDP/ICE, which is awkward behind bridge networking. If you drop
   `network_mode: host`, publish the ports (`3000`, `1984`, `8554`, `8555/udp`) and expect to sort out
   WebRTC separately; control + snapshots + RTSP still work.
+
+### Optional T8910 local motion history
+
+Set `EUFY_MOTION_HISTORY_POLL_MS=60000` to poll the history of HomeBase 3 stations with T8910
+motion sensors, including installations where phone push notifications are disabled.
+Unset, empty or zero leave the feature off. Other values must be whole milliseconds between
+30000 and 2147483647 inclusive; invalid values disable polling with a startup warning.
+Set the bridge host/container
+`TZ` to the station's local timezone for the date-ranged history query; the row's explicit time
+zone, where present, is used to compare its timestamp with push receipt time.
+
+Each sweep waits at least the configured interval after completing, and shares the existing
+database lock with recording and last-event image reads. Start at 60000 ms to limit contention.
+Each read has an 8 s timeout, including connection setup, to let other DB work proceed sooner.
+A slow station may therefore miss a sweep, delaying sensor events until another successful read;
+events may be lost after extended interruptions. RTC-routed stations are skipped because the
+ranged newest-page request is not supported on RTC.
+The first successful read, the first read of a new day, and a read after a long interruption
+establish a baseline without replaying past events. No history is read while no frontend is
+connected. Only the known T8910 motion record shape (device type 10, trigger type 1, video type 0)
+is emitted. Push/history matching uses a 10 s time window, one-to-one per sensor; this is
+best-effort because the SDK semantic push lacks a precise occurrence time.
+The newest page contains at most 100 records, so events may be missed during very dense bursts
+or gaps; this is not a guaranteed event-archive or real-time alarm mechanism.
