@@ -7,6 +7,7 @@
 // (16 kHz), ~15.6 frames/s — the bytes are served exactly as the station sent them.
 import { Readable } from "node:stream";
 import { adtsFormat } from "./audio-primer.mjs";
+import { paced } from "./live-clock.mjs";
 
 /** Content type of an /audio response: ADTS-framed AAC. */
 export const ADTS_CONTENT_TYPE = "audio/aac";
@@ -39,10 +40,11 @@ export const isNoAudioEvidence = (e) => isNoLiveAudio(e) && (e.reason === "codec
  * video. A 404 is no longer possible then, and ending the response stalls the video of a viewer that was promised an
  * audio track. An NVR T8N00 sends audio for three live views at once; a fourth gets video alone.
  * `until`: the response. When it closes before any audio, the consumer is released, or it would hold the camera open.
+ * `clock` (live-clock.mjs): each frame is held until its time on that clock, which the view's /stream shares.
  *
  * Destroying the Readable stops the consumer, which releases the shared pull.
  */
-export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = false, until } = {}) {
+export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = false, until, clock } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let quiet;
@@ -54,6 +56,7 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = f
       }
     };
     const out = new Readable({
+      objectMode: Boolean(clock),
       read() {}, // ~3 KB/s: nothing for backpressure to save, and pausing would hold the shared source's queue
       destroy(err, cb) {
         stop();
@@ -94,10 +97,12 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = f
         giveUp("the first audio frame has no AAC-LC ADTS header", "codec");
         return;
       }
-      out.push(frame.data);
+      out.push(clock ? { frame, timestampMs: Date.now() } : frame.data);
       if (settled) return;
       settle();
-      resolve(out);
+      resolve(
+        clock ? paced(out, ({ frame, timestampMs }) => clock.due("audio", frame.sourceTimestamp, timestampMs)) : out,
+      );
     });
     // Upstream ended: EOF once the response is under way, "no audio" before it.
     handle.on("stop", () => (settled ? out.push(null) : giveUp("the stream stopped before any audio", "stopped")));

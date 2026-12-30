@@ -47,7 +47,7 @@ function within(promise, what) {
 }
 
 /** A bridge HTTP server over a fake camera whose live() hands out the handles the test drives. */
-async function setup({ live = true, views = [0], outputs = [], dir, env = {} } = {}) {
+async function setup({ live = true, views = [0], outputs = [], dir, env = {}, device = {}, client = {} } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw", ...env });
   const state = createState();
   state.flags.ready = true;
@@ -77,7 +77,7 @@ async function setup({ live = true, views = [0], outputs = [], dir, env = {} } =
     noteStreamFailure: (sn) => void t.failures.push(sn),
     streamBackoffMs: () => 0,
     dropStreamClient: (sn) => void t.dropped.push(sn),
-    streamClientFor: async () => ({ getDevice: async () => ({ camera: () => camera }) }),
+    streamClientFor: async () => ({ ...client, getDevice: async () => ({ ...device, camera: () => camera }) }),
   };
   const handler = createHttpHandler(ctx);
   const server = http.createServer((req, res) => void handler(req, res));
@@ -240,6 +240,28 @@ test("an unadvertised audio view stays a 404 without opening live media", async 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "audio-route-"));
 }
+
+test("a wired camera on a T8N00 sends its sound by the camera's clock, 400 ms later; another camera at once", async () => {
+  for (const [stationSn, held] of [
+    ["T8N00-test", true],
+    ["OTHER", false],
+  ]) {
+    const t = await setup({
+      device: { stationSn, describe: () => ({ model: "T8E00", capabilities: ["camera"] }) },
+      client: { powerTierOf: () => "wired" },
+    });
+    try {
+      const p = pull(t);
+      await until(() => t.handles.length === 1, "live() consumer attached");
+      const start = Date.now();
+      t.handles[0].emit("audio", { codec: "aac-lc", data: LIVE_FRAME, sourceTimestamp: 1000 });
+      await until(() => p.chunks.length === 1, "the frame arrives");
+      assert.equal(Date.now() - start >= 390, held);
+    } finally {
+      await t.close();
+    }
+  }
+});
 
 test("cold start: a kept format answers at once with matching silence, then the live audio", async () => {
   const dir = tmpDir();
