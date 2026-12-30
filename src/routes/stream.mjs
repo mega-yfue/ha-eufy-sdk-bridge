@@ -115,11 +115,11 @@ export function createStreamRoute(ctx, shared) {
   // Log every /stream request's IMMEDIATE requester (IP + UA). Normally that's go2rtc's own ffmpeg on
   // localhost; anything else means something is pulling the bridge feed directly — itself a finding.
   // Then (throttled) ask go2rtc who the real consumer is.
-  function noteStreamRequest(sn, req, name = sn) {
+  function noteStreamRequest(sn, req, name = sn, kind = "stream") {
     const ip = req.socket?.remoteAddress ?? "?";
     const ua = req.headers["user-agent"] ?? "";
     const label = name === sn ? sn : `${sn} (${name})`;
-    ctx.eventLog?.(`/stream ${label} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
+    ctx.eventLog?.(`/${kind} ${label} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
     if (!STREAM_CONSUMER_LOG_MS) return;
     const now = Date.now();
     if (now - (lastConsumerLog.get(name) ?? 0) < STREAM_CONSUMER_LOG_MS) return;
@@ -142,7 +142,7 @@ export function createStreamRoute(ctx, shared) {
     // `?instant=0` (the `<sn>_live` go2rtc stream, for recorders) waits for live video: no kept keyframe and no
     // stand-in, so a recording never starts on a frozen picture. go2rtc lists its consumers under `<sn>_live`.
     const go2rtcName = kind === "stream" && !allowInstant ? recorderStreamId(sn) : sn;
-    noteStreamRequest(sn, req, go2rtcName); // trace who is pulling this stream (incl. go2rtc's real consumers)
+    noteStreamRequest(sn, req, go2rtcName, kind); // trace who is pulling this stream (incl. go2rtc's real consumers)
     if (cfg.streamIdleMs) lastPullAttempt.set(sn, Date.now()); // consumer is asking (watched vs. gone)
     // Idle-suspended: no detection recently, so don't reopen the P2P session. go2rtc's ffmpeg source
     // retries into this until a detection or the consumer giving up lifts it (see streamIdleTick).
