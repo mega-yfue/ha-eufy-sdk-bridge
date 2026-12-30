@@ -812,7 +812,8 @@ first frame and answers `404` if it lacks an AAC-LC ADTS header, even when the c
 If the bridge already sent silence and the live format differs or is unsupported, it ends the connection.
 When go2rtc reconnects, the bridge primes with the new format or waits for audio and can answer `404`.
 A primed `/audio` whose camera sends video but no audio stays open and silent until audio arrives or the video ends
-(a T8N00 sends audio for three live views at once, a fourth has none).
+(a T8N00 sends audio for three live views at once, a fourth has none). A secondary view is primed too, once its own
+audio was heard on `/audio` (`last-audio-<sn>_view_<n>.json`).
 
 ### `restreamAudio`
 
@@ -825,7 +826,7 @@ carries the camera's live audio and will answer RTSP `DESCRIBE` immediately. All
   view only. The video side can answer at once when a keyframe is kept and is no older than
   `STREAM_PRIMER_MAX_AGE_MS` (24 h by default), or when `STREAM_PLACEHOLDER`
   is on, the data directory can serve the stand-in picture, and the camera's model has a known codec
-  (`src/camera-codecs.mjs`). A secondary `?view=` is never primed.
+  (`src/camera-codecs.mjs`). The video of a secondary `?view=` is never primed.
 - `/audio` answers at once. It does that once a primeable ADTS format has been saved for the source
   (`last-audio-<id>.json`, the camera serial for view 0). The bridge writes that file from `/audio` and
   from the first AAC-LC frame on a view-0 `/stream` opened through `live()` — the path a battery camera

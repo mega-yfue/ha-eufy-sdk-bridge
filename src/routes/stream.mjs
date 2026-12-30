@@ -218,9 +218,9 @@ export function createStreamRoute(ctx, shared) {
     // /audio answers at once too, with silence in the camera's last live audio format, so a waking camera
     // does not hold the consumer's DESCRIBE on the audio source (see audio-primer.mjs). A camera whose audio
     // was never heard here starts the old way: waiting for its first frame, or a 404 when it has none.
-    // Primary view only, as above.
+    // A secondary view has a format of its own, kept only once its audio was heard, so it is known to exist.
     const audioFormat =
-      kind === "audio" && cfg.streamInstantStart && view === 0 ? await loadAudioFormat(eventImageDir, source.id) : null;
+      kind === "audio" && cfg.streamInstantStart ? await loadAudioFormat(eventImageDir, source.id) : null;
     if (audioFormat && !gone) {
       res.writeHead(200, { "content-type": ADTS_CONTENT_TYPE, "cache-control": "no-cache" });
       stopPrimer = startAudioPrimer(res, audioFormat).stop;

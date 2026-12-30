@@ -4,7 +4,7 @@
 // /stream) and, on this branch, answers RTSP DESCRIBE immediately only when both
 // primers do. Those gates are the ones in http-routes.mjs: instant start, primary
 // view only, a video primer that can write bytes now, and an audio primer that can
-// too. A secondary view is never primed, so its DESCRIBE waits on the camera. /audio
+// too. A secondary view's video is never primed, so its DESCRIBE waits on the camera. /audio
 // with no saved format waits for the first live frame, and that wait holds DESCRIBE
 // past the consumer's 5 s deadline even when /stream was primed. The format file is
 // written by /audio and by the first audio frame of a view-0 /stream opened through
