@@ -848,7 +848,7 @@ whichever of the two is newer.
 that push, then keeps the clip until the next one. It answers 404 on a camera without stored recordings
 (one attached to a station other than a HomeBase 2 or HomeBase 3), 409 when no push has named a recording
 since the bridge started, and 502 with the SDK's `reason` when the download fails. An H.265 recording is
-muxed with the `hev1` tag.
+labelled `hvc1`, which Apple's players need.
 
 `GET /recordings/<sn>` lists a HomeBase 3 camera's recordings from the station's own
 `history_record_info` table, newest first:
