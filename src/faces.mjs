@@ -41,9 +41,36 @@ export function firstJsonObject(text) {
   return undefined;
 }
 
+/** The push a doorbell that recognises faces itself sends, naming them in `objects.names`. */
+const FAMILY_DETECTION = 3303;
+
+/**
+ * The people a doorbell's own recognition push (3303) names: `objects` is `{ names: [...] }`, one entry per person,
+ * an unrecognised one as "Human". Empty for any other push, whose `objects` are not people.
+ */
+export function pushedNames(payload) {
+  const names = payload?.objects?.names;
+  if (Number(payload?.eventType) !== FAMILY_DETECTION || !Array.isArray(names)) return [];
+  const known = names.map((n) => (typeof n === "string" ? n.trim() : "")).filter((n) => n && !/^human$/i.test(n));
+  return [...new Set(known)];
+}
+
+/** Whether two pushes of one device are about the same recording: they share its session id or its file path. */
+const sameRecording = (a, b) =>
+  ["session_id", "file_path"].some((k) => a?.[k] && b?.[k] && String(a[k]) === String(b[k]));
+
+const named = (payload, names) => ({
+  ...payload,
+  person_name: names.join(", "),
+  person_names: names,
+  recognized: true,
+});
+
 /** Face enrichment bound to the shared roster. */
 export function createFaces(ctx) {
   const { faceNames } = ctx.state;
+  /** Device serial -> the last push that named people, for the nameless push of the same recording. */
+  const lastNamed = new Map();
 
   /**
    * Attach the recognised person's name to a `personDetected` payload.
@@ -51,10 +78,21 @@ export function createFaces(ctx) {
    * The push carries only `person_id`; look it up in the roster to add `person_name` + `recognized`.
    * `person_id <= 0` (or -1) means "a person, but no face match" → left unresolved (recognized:false).
    * Unmapped positive ids are logged so a first real recognition confirms the id-space live.
+   *
+   * A doorbell without a HomeBase has no roster; its 3303 push names the people itself ({@link pushedNames}). It
+   * also pushes a 3102 for the same recording that names nobody, which takes those names, so it does not turn
+   * a recognised visitor back into Unknown.
    */
   function enrichPersonName(event, payload) {
     if (event !== "personDetected") return payload;
+    const names = pushedNames(payload);
+    if (names.length) {
+      lastNamed.set(payload.deviceSn, { payload, names });
+      return named(payload, names);
+    }
     const pid = Number(payload?.person_id);
+    const last = lastNamed.get(payload?.deviceSn);
+    if (!(pid > 0) && last && sameRecording(last.payload, payload)) return named(payload, last.names);
     if (!Number.isFinite(pid) || pid <= 0) return { ...payload, recognized: false };
     const rec = faceNames.get(pid);
     if (!rec) {

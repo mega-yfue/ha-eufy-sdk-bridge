@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rosterEntry, firstJsonObject, createFaces } from "../src/faces.mjs";
+import { rosterEntry, firstJsonObject, createFaces, pushedNames } from "../src/faces.mjs";
 
 test("rosterEntry: a named person is familiar, a stranger<n> placeholder is not", () => {
   assert.deepEqual(rosterEntry({ person_id: 5, name: "Alice", relation: "family" }), [
@@ -46,4 +46,39 @@ test("enrichPersonName: resolves a known person, leaves others", () => {
   // a non-personDetected event is passed through untouched
   const motion = { deviceSn: "CAM1" };
   assert.equal(enrichPersonName("motion", motion), motion);
+});
+
+const family = (names, extra) => ({
+  deviceSn: "BELL",
+  eventType: 3303,
+  objects: { names },
+  session_id: "s1",
+  ...extra,
+});
+
+test("pushedNames: the people of a 3303 without Human, blanks and repeats; nothing from any other push", () => {
+  assert.deepEqual(pushedNames(family(["Alice", "Human", " Bob ", "", "Alice", 7])), ["Alice", "Bob"]);
+  assert.deepEqual(pushedNames(family(["Human"])), []);
+  assert.deepEqual(pushedNames({ eventType: 3101, objects: { names: ["car"] } }), []);
+  assert.deepEqual(pushedNames({ eventType: 3303, objects: ["car"] }), []);
+  assert.deepEqual(pushedNames(undefined), []);
+});
+
+test("enrichPersonName: a doorbell's own push names its visitors without a roster", () => {
+  const { enrichPersonName } = createFaces({ state: { faceNames: new Map() } });
+  const one = enrichPersonName("personDetected", family(["Alice", "Human"]));
+  assert.deepEqual([one.person_name, one.person_names, one.recognized], ["Alice", ["Alice"], true]);
+  assert.equal(enrichPersonName("personDetected", family(["Alice", "Bob"])).person_name, "Alice, Bob");
+  assert.equal(enrichPersonName("personDetected", family(["Human"], { session_id: "s2" })).recognized, false);
+});
+
+test("enrichPersonName: the nameless push of the same recording keeps the name, any other does not", () => {
+  const { enrichPersonName } = createFaces({ state: { faceNames: new Map() } });
+  enrichPersonName("personDetected", family(["Alice"], { file_path: "/a" }));
+  const name = (p) => enrichPersonName("personDetected", { deviceSn: "BELL", eventType: 3102, ...p }).person_name;
+  assert.equal(name({ session_id: "s1" }), "Alice");
+  assert.equal(name({ session_id: "other", file_path: "/a" }), "Alice");
+  assert.equal(name({ session_id: "s2", file_path: "/b" }), undefined);
+  assert.equal(name({}), undefined);
+  assert.equal(name({ deviceSn: "OTHER", session_id: "s1" }), undefined);
 });
