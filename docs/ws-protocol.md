@@ -598,6 +598,10 @@ Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `do
 `vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `contactState`,
 `batteryLevel`, `batteryAlert`, `ptzNotify`, `smartLightState`.
 
+A `personDetected` for a recognised person carries `recognized: true` and `person_name`, resolved from the
+HomeBase's face roster. A doorbell that recognises faces itself names them in its push: `person_name` then joins
+them with a comma, and `person_names` lists them.
+
 The bridge also emits `lockActivity` for discrete C220 (T8506) actions received over MQTT. It includes
 `deviceSn`, numeric `eventType`, `locked`, `method`, `source: "mqtt"`, and `occurredAt` (UTC ISO
 timestamp) when the notification provides a valid clock. Treat this as an activity record; the
