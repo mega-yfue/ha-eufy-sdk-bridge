@@ -200,6 +200,21 @@ test("HomeBase-attached camera keeps using a dedicated stream client and drops i
   assert.equal(failures.length, 1);
 });
 
+test("T8N00-attached cameras stream on ctx.eufy, and a failed open does not drop it", async () => {
+  const good = makeCamera();
+  const broken = makeCamera({ openError: new Error("P2P connect timeout") });
+  const { handler, dedicatedOpens, dropped, failures } = setup({
+    stations: { NVRCAM1: "T8N00EXAMPLE0000", NVRCAM2: "T8N00EXAMPLE0000" },
+    eufyDevices: { NVRCAM1: good, NVRCAM2: broken },
+  });
+  assert.equal((await pull(handler, "/stream/NVRCAM1")).code, 200);
+  assert.equal((await pull(handler, "/stream/NVRCAM2")).code, 502);
+  assert.equal(good.videoOpens, 1);
+  assert.deepEqual(dedicatedOpens, []);
+  assert.deepEqual(dropped, []);
+  assert.equal(failures.length, 1);
+});
+
 test("camera without station topology metadata falls back to streamClientFor", async () => {
   const cam = makeCamera();
   const { handler, dedicatedOpens } = setup({

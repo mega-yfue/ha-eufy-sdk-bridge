@@ -12,7 +12,14 @@ export function createStreamClients(ctx) {
   const dedicatedStreamClient = ctx.streamClientFor ?? streamClientFor;
   const dropDedicatedClient = ctx.dropStreamClient ?? dropStreamClient;
   const controlLeases = new WeakSet();
-  const isOwnStation = (sn) => Boolean(eufy && sn && eufy.deviceState?.(sn)?.stationSn === sn);
+  //
+  // A camera on a T8N00 NVR streams on `eufy` too. The NVR ends a camera's running view when a second client calls
+  // the same camera, so a /snapshot live burst, which runs on `eufy`, would end its /stream. On one client the two
+  // share one live source. The SDK keeps the station's cameras apart there (`sessionPerCamera`).
+  const usesControlClient = (sn) => {
+    const stationSn = eufy && sn ? eufy.deviceState?.(sn)?.stationSn : undefined;
+    return Boolean(stationSn) && (stationSn === sn || String(stationSn).startsWith("T8N00"));
+  };
   // The device's model T-code from the control client's device model, or undefined. getDevice is memoized
   // (client.mjs) and filled at boot; an uncached one takes 1-2 s, so the wait is capped at `waitMs` to keep
   // /stream's first answer inside the consumer's 5 s DESCRIBE wait. Past the cap the model counts as unknown.
@@ -32,9 +39,9 @@ export function createStreamClients(ctx) {
   };
   // Until the user has signed in there is no session for a new client to hydrate: it would log in for itself, and
   // eufy would send another code while the user types the last one. A client the camera already has can go on.
-  const mustSignInFirst = (sn) => Boolean(ctx.signInPending?.()) && !isOwnStation(sn) && !hasStreamClient(sn);
+  const mustSignInFirst = (sn) => Boolean(ctx.signInPending?.()) && !usesControlClient(sn) && !hasStreamClient(sn);
   const openStreamClient = (sn, c) => {
-    if (isOwnStation(sn)) {
+    if (usesControlClient(sn)) {
       const lease = Promise.resolve(eufy);
       controlLeases.add(lease);
       return lease;
@@ -47,6 +54,6 @@ export function createStreamClients(ctx) {
     return lease;
   };
   const dropClient = (sn, lease) =>
-    (lease && controlLeases.has(lease)) || isOwnStation(sn) ? false : dropDedicatedClient(sn, lease);
-  return { openStreamClient, dropClient, deviceModel, mustSignInFirst };
+    (lease && controlLeases.has(lease)) || usesControlClient(sn) ? false : dropDedicatedClient(sn, lease);
+  return { openStreamClient, dropClient, deviceModel, mustSignInFirst, usesControlClient };
 }

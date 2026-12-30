@@ -96,7 +96,7 @@ test("STATION_LIVE_CALL_MAX defaults to 0 (no cap); STATION_LIVE_CALL_WAIT_MS to
  * A bridge over cameras CAM1..CAM3 behind station ST. `t.plan[sn]` makes a camera's next open "fail"; every
  * other open returns a feed (in `t.feeds[sn]`). `t.burstGate` holds live bursts until it settles.
  */
-async function setup(env = {}, { ownStation = false } = {}) {
+async function setup(env = {}, { ownStation = false, station = "ST" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-cap-"));
   for (const sn of ["CAM1", "CAM2", "CAM3"]) fs.writeFileSync(path.join(dir, `last-event-${sn}.jpg`), JPEG);
   const config = loadConfig({
@@ -140,7 +140,7 @@ async function setup(env = {}, { ownStation = false } = {}) {
     streamBackoffMs: () => 0,
     dropStreamClient: () => {},
     eufy: {
-      deviceState: (sn) => ({ stationSn: ownStation ? sn : "ST", sn }),
+      deviceState: (sn) => ({ stationSn: ownStation ? sn : station, sn }),
       getDevice: async (sn) => ({
         camera: () => camera(sn),
         describe: () => ({ sn, model: "T8P00", capabilities: ["camera", "video"] }), // mains
@@ -286,6 +286,17 @@ test("a /snapshot live burst holds a slot while it runs, and gives it back", asy
 test("a camera that is its own station shares one slot between its stream and a live burst", async () => {
   // Such a camera streams on the control client, and a burst there attaches to the running live source.
   const t = await setup({ STATION_LIVE_CALL_MAX: "1" }, { ownStation: true });
+  try {
+    await streaming(t, "CAM1");
+    assert.equal((await get(t, "/snapshot/CAM1?mode=live").done).body, "LIVE-CAM1");
+    assert.deepEqual(t.bursts, ["CAM1"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a camera on a T8N00 shares one slot between its stream and a live burst", async () => {
+  const t = await setup({ STATION_LIVE_CALL_MAX: "1" }, { station: "T8N00EXAMPLE0000" });
   try {
     await streaming(t, "CAM1");
     assert.equal((await get(t, "/snapshot/CAM1?mode=live").done).body, "LIVE-CAM1");
