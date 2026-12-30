@@ -8,8 +8,8 @@ import { createStationSilenceGuard } from "../station-silence.mjs";
 import { sleep } from "./shared.mjs";
 
 // A station that has answered the direct read and then leaves this many in a row unanswered, on a session
-// that still reports itself connected, has its P2P session reopened; if it stays silent for as many again,
-// the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
+// that still reports itself connected, has its P2P session reopened, and again at growing intervals while it
+// stays silent (see station-silence.mjs). Env-tunable, 0 disables.
 const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
 // A station that has never answered the direct read and leaves DIRECT_READ_MAX_UNANSWERED of them in a row
 // unanswered (a HomeBase 2 answers none) is asked latest-info without the direct read first, which saves the
@@ -151,7 +151,6 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
       await eufy.connectStation(stationSn);
       console.log(`[bridge] station ${stationSn} connection reopened`);
     },
-    restart: () => process.exit(1),
     log: (message) => console.error(message),
   });
 
