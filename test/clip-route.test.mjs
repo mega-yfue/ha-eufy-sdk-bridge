@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
 import { createHttpHandler } from "../src/http-routes.mjs";
-import { createClips, muxArgs, muxMp4 } from "../src/clip.mjs";
+import { createClips, labelHvc1, muxArgs, muxMp4 } from "../src/clip.mjs";
 
 const PUSH = { deviceSn: "CAM1", cipher: 241, payload: { p: "20260101120000" } };
 
@@ -158,6 +158,38 @@ test("muxArgs: with pictures missing, the rest are spread over the recording's s
   assert.equal(args[args.indexOf("-r") + 1], "14.463"); // 444 intervals over 30.7 s, not 15
   const whole = muxArgs({ fps: 15, frames: 445, missingFrames: 0, durationMs: 29_600 }, "v", "a", "out");
   assert.equal(whole[whole.indexOf("-r") + 1], "15");
+});
+
+test("labelHvc1: renames the H.265 sample entry, and nothing else in the file", async () => {
+  const box = (type, ...parts) => {
+    const body = Buffer.concat(parts.map((p) => Buffer.from(p)));
+    const head = Buffer.alloc(8, type, "latin1");
+    head.writeUInt32BE(body.length + 8, 0);
+    head.write(type, 4, "latin1");
+    return Buffer.concat([head, body]);
+  };
+  const mp4 = (video) => {
+    const stsd = (entry) => box("stsd", [0, 0, 0, 0, 0, 0, 0, 1], box(entry, "settings"));
+    const large = Buffer.concat([Buffer.from([0, 0, 0, 1]), Buffer.from("mdat"), Buffer.alloc(8), Buffer.from("hev1")]);
+    large.writeBigUInt64BE(BigInt(large.length), 8); // a 64-bit size
+    const moov = box("moov", box("udta", "hev1"), box("trak", stsd("mp4a")), box("trak", stsd(video)));
+    return [Buffer.concat([box("ftyp", "isom"), moov, large]), Buffer.concat([box("ftyp", "isom"), large, moov])];
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hvc1-"));
+  const file = path.join(dir, "clip.mp4");
+  try {
+    for (const [from, to] of [
+      ["hev1", "hvc1"],
+      ["avc1", "avc1"],
+    ])
+      for (const i of [0, 1]) {
+        fs.writeFileSync(file, mp4(from)[i]);
+        await labelHvc1(file);
+        assert.deepEqual(fs.readFileSync(file), mp4(to)[i]);
+      }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("muxMp4: a failed write leaves no stream file behind", async () => {
