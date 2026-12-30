@@ -71,6 +71,10 @@ export const STREAM_FAIL_BACKOFF_MAX_MS = 5 * 60_000; // cap on the exponential 
  * routes the SDK's raw per-frame ConsoleLogger (very noisy).
  */
 export function loadConfig(env = process.env) {
+  const motionHistoryValue = env.EUFY_MOTION_HISTORY_POLL_MS?.trim();
+  const interval = positiveInt(motionHistoryValue);
+  const motionHistoryPollMs = interval >= 30_000 && interval <= 2_147_483_647 ? interval : undefined;
+  const invalidMotionHistoryPollMs = !!motionHistoryValue && motionHistoryValue !== "0" && !motionHistoryPollMs;
   const cfg = {
     email: env.EUFY_EMAIL,
     password: env.EUFY_PASSWORD,
@@ -208,6 +212,8 @@ export function loadConfig(env = process.env) {
     // the read off, and a HomeBase 3 then declares no storage properties.
     stationStoragePollMs:
       env.STATION_STORAGE_POLL_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_STORAGE_POLL_MS) ?? 1_800_000),
+    // T8910 motion history recovery, opt-in. Avoid monopolising the shared P2P database lock.
+    motionHistoryPollMs,
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four
@@ -281,6 +287,7 @@ export function loadConfig(env = process.env) {
 
   return {
     cfg,
+    invalidMotionHistoryPollMs,
     SCHEMA_VERSION,
     DEBUG,
     DEBUG_P2P,

@@ -39,6 +39,7 @@ import { createClips } from "./src/clip.mjs";
 import { createRecordings } from "./src/recordings.mjs";
 import { createRecordingArchive } from "./src/recording-archive.mjs";
 import { createPersonHistory } from "./src/nvr-person-history.mjs";
+import { createMotionHistory } from "./src/motion-history.mjs";
 import { createStationStorage } from "./src/station-storage.mjs";
 import { createHttpHandler } from "./src/http-routes.mjs";
 import { createWsServer } from "./src/ws-server.mjs";
@@ -49,6 +50,10 @@ installConsoleRedaction();
 if (/^(1|true|yes|on)$/i.test(process.env.LOG_TIMESTAMPS ?? "")) installConsoleTimestamps();
 const config = loadConfig();
 const { cfg, DEBUG, DEBUG_P2P, EVENT_LOG, eventImageDir } = config;
+if (config.invalidMotionHistoryPollMs)
+  console.warn(
+    "[bridge] EUFY_MOTION_HISTORY_POLL_MS must be an integer from 30000 to 2147483647 ms; motion history disabled",
+  );
 
 // last-event thumbnails live in the (mounted) data dir alongside the session file.
 fs.mkdirSync(eventImageDir, { recursive: true });
@@ -96,6 +101,7 @@ Object.assign(
   createRecordingArchive(ctx),
   createPersonHistory(ctx),
   createStationStorage(ctx),
+  createMotionHistory(ctx),
 );
 
 const httpServer = http.createServer(createHttpHandler(ctx));
@@ -158,6 +164,7 @@ async function shutdown() {
   clearInterval(timers.stationStorage);
   clearTimeout(timers.stationStorageRetry);
   timers.stationStorage = null; // a read still finishing plans no retry
+  ctx.stopMotionHistory();
   flags.go2rtcProc?.kill();
   await ctx.stopLockActivity();
   await closeStreamClients();

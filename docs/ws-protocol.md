@@ -598,6 +598,12 @@ Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `do
 `vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `contactState`,
 `batteryLevel`, `batteryAlert`, `ptzNotify`, `smartLightState`.
 
+When opt-in T8910 history polling is enabled (see [configuration](docker-compose.md)), a new
+HomeBase 3 sensor motion record is broadcast as the existing `motion` event, with additional
+`source: "local-history"`, `record_id` and station-local `start_time` fields. Existing clients
+need no new event handler. The bridge attempts to match nearby sensor push events to history
+records to avoid double delivery.
+
 A `personDetected` for a recognised person carries `recognized: true` and `person_name`, resolved from the
 HomeBase's face roster. A doorbell that recognises faces itself names them in its push: `person_name` then joins
 them with a comma, and `person_names` lists them.
