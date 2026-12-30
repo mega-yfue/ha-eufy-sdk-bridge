@@ -34,6 +34,7 @@ export const FORWARDED_EVENTS = [
   "armingModeChanged",
   "alarm",
   "lockState",
+  "lockAlarm",
   "contactState",
   "batteryAlert",
   "ptzNotify",
