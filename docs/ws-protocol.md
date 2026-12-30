@@ -731,6 +731,10 @@ must treat a connection that ends early as that failure. Set `STREAM_INSTANT_STA
 codes back. A failure backoff (`503`), an idle suspension (`503`), the station call cap (`503`, below),
 a secondary `?view=` and `?instant=0` are never primed, so they keep their status codes.
 
+If the SDK refuses a stream because another camera or lens is in use, the bridge returns `503` or
+closes an already primed response. The current viewer keeps streaming. This refusal does not start
+the camera's failure backoff, so the next pull can succeed as soon as that viewer leaves.
+
 **Station call cap.** With `STATION_LIVE_CALL_MAX` set, the bridge holds at most that many live calls
 open to one station (an NVR or HomeBase) at once. It counts `/stream` and `/audio` feeds and `/snapshot`
 live bursts; requests that share one camera's live source share one call. At the cap:
