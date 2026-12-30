@@ -6,7 +6,7 @@ import { WebSocketServer } from "ws";
 import { listLightEffects } from "@mega-yfue/eufy-sdk";
 import { SOLIX_CONTROLS, SOLIX_DISABLED } from "./solix.mjs";
 import { redactSecrets } from "./redact.mjs";
-import { cameraViews, cameraView, validView } from "./camera-views.mjs";
+import { cameraViews, cameraView, validView, viewOutputs } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
 import { createSirenActions } from "./siren-action.mjs";
 import { watchUnansweredActuation } from "./command-ack.mjs";
@@ -365,11 +365,12 @@ export function createWsServer(ctx, httpServer) {
           const outputResolution = msg.outputResolution;
           if (outputResolution !== undefined && outputResolution !== "1080p")
             throw new RangeError("unsupported output resolution");
-          if (!validView(view)) throw new RangeError("view must be a non-negative safe integer");
+          if (!validView(view)) throw new RangeError('view must be a non-negative safe integer or "all"');
           if (msg.view !== undefined || outputResolution !== undefined) {
-            const camera = (await eufy.getDevice(msg.sn)).camera?.();
-            if (!camera || !cameraViews(camera).includes(view)) throw new RangeError("unsupported camera view");
-            if (outputResolution && !camera.outputResolutions?.().includes(outputResolution))
+            const device = await eufy.getDevice(msg.sn);
+            const camera = device.camera?.();
+            if (!camera || !cameraViews(device).includes(view)) throw new RangeError("unsupported camera view");
+            if (outputResolution && !viewOutputs(view, camera).includes(outputResolution))
               throw new RangeError("unsupported output resolution");
           }
           const source = cameraView(msg.sn, view, outputResolution);

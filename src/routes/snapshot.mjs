@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews, liveViewOptions, cameraView } from "../camera-views.mjs";
+import { cameraViews, liveViewOptions, cameraView, viewOutputs } from "../camera-views.mjs";
 import { json } from "../http-util.mjs";
 
 export function createSnapshotRoute(ctx, { stationCalls, usesControlClient } = {}) {
@@ -75,9 +75,9 @@ export function createSnapshotRoute(ctx, { stationCalls, usesControlClient } = {
       const device = await eufy.getDevice(sn);
       const cam = device.camera?.();
       if (!cam) return json(res, 404, { error: "no camera on this device" });
-      const views = cameraViews(cam);
+      const views = cameraViews(device);
       if (!views.includes(view)) return json(res, 404, { error: "unsupported camera view", view });
-      if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+      if (outputResolution && !viewOutputs(view, cam).includes(outputResolution))
         return json(res, 404, { error: "unsupported output resolution" });
       // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
       // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.

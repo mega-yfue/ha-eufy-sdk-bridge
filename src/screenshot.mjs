@@ -8,10 +8,11 @@ import { cameraViews, liveViewOptions, cameraView, validView } from "./camera-vi
 
 /** Take a live still of `sn`, store it as the last screen and announce lastScreenUpdated. */
 export async function takeScreenshot(ctx, sn, view = 0) {
-  if (!validView(view)) throw new RangeError("view must be a non-negative safe integer");
-  const cam = (await ctx.eufy.getDevice(sn)).camera?.();
+  if (!validView(view)) throw new RangeError('view must be a non-negative safe integer or "all"');
+  const device = await ctx.eufy.getDevice(sn);
+  const cam = device.camera?.();
   if (!cam?.snapshotLive) throw new Error("no camera on this device");
-  const views = cameraViews(cam);
+  const views = cameraViews(device);
   if (!views.includes(view)) throw new RangeError("unsupported camera view");
   const source = cameraView(sn, view);
   const { jpeg } = (await cam.snapshotLive(liveViewOptions(views, view))) ?? {};

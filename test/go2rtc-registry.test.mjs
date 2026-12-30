@@ -240,6 +240,16 @@ test("only explicit removal forgets a camera, its numbered views and its recorde
   assert.ok(f.live.REMOVED_view_1);
 });
 
+test("explicit removal also forgets a camera's combined view", async (t) => {
+  const device = optics("REMOVED");
+  device.views.push({ view: "all", id: "REMOVED_view_all", stream: "/stream/REMOVED?view=all" });
+  const f = await fixture(t, [device]);
+  assert.ok(f.live.REMOVED_view_all);
+  await f.forgetGo2rtcDevice("REMOVED");
+  assert.deepEqual(Object.keys(f.live), []);
+  assert.deepEqual((await f.saved()).streams, {});
+});
+
 test("explicit removal is persisted even while go2rtc is stopped", async (t) => {
   const f = await fixture(t);
   f.ctx.state.flags.go2rtcProc = undefined;

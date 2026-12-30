@@ -1,11 +1,18 @@
-/** SDK-advertised optical views; SDKs without the inventory expose only the default view. */
-export function cameraViews(camera) {
-  return camera?.views?.() ?? [0];
+/** Every lens in one picture, as the station composes it for the app's live page. */
+export const COMBINED_VIEW = "all";
+
+/**
+ * SDK-advertised optical views; SDKs without the inventory expose only the default view. A T8N00 also serves
+ * a camera's lenses as one picture, so a multi-lens camera attached to one gets {@link COMBINED_VIEW} as well.
+ */
+export function cameraViews(device) {
+  const views = device?.camera?.()?.views?.() ?? [0];
+  return views.length > 1 && device.stationSn?.startsWith("T8N00") ? [...views, COMBINED_VIEW] : views;
 }
 
-/** With several lenses the SDK can interpret an omitted view as all lenses together. */
+/** With several lenses the SDK reads an omitted view as all lenses together, so only that view omits it. */
 export function liveViewOptions(views, view) {
-  return view === 0 && views.length === 1 ? undefined : { view };
+  return view === COMBINED_VIEW || (view === 0 && views.length === 1) ? undefined : { view };
 }
 
 /** The go2rtc stream for recorders: the primary view's video without the instant-start stand-in. */
@@ -29,9 +36,14 @@ export function cameraView(sn, view = 0, outputResolution) {
   };
 }
 
+/** The output sizes the SDK offers for a view; it selects them per lens, so the combined picture has none. */
+export function viewOutputs(view, camera) {
+  return view === COMBINED_VIEW ? [] : (camera?.outputResolutions?.() ?? []);
+}
+
 /** Alternate output sizes come only from the bound SDK route, never a model-name heuristic. */
 export function cameraViewOutputs(sn, view, camera) {
-  const outputs = camera?.outputResolutions?.() ?? [];
+  const outputs = viewOutputs(view, camera);
   return {
     ...cameraView(sn, view),
     ...(outputs.length ? { outputs: outputs.map((resolution) => cameraView(sn, view, resolution)) } : {}),
@@ -47,17 +59,18 @@ export function requestedOutputResolution(params) {
   return values[0];
 }
 
-/** A non-negative safe-integer view selector, rejecting strings and other JSON values. */
+/** A non-negative safe-integer view selector or "all", rejecting other strings and JSON values. */
 export function validView(view) {
-  return Number.isSafeInteger(view) && view >= 0;
+  return view === COMBINED_VIEW || (Number.isSafeInteger(view) && view >= 0);
 }
 
-/** One canonical integer query selector; omission selects the bridge's primary view. */
+/** One canonical integer or "all" query selector; omission selects the bridge's primary view. */
 export function requestedView(params) {
   const values = params.getAll("view");
   if (!values.length) return 0;
+  if (values.length === 1 && values[0] === COMBINED_VIEW) return COMBINED_VIEW;
   if (values.length !== 1 || !/^(0|[1-9]\d*)$/.test(values[0]) || !validView(Number(values[0]))) {
-    throw new RangeError("view must be specified once as a non-negative safe integer");
+    throw new RangeError("view must be specified once as a non-negative safe integer or 'all'");
   }
   return Number(values[0]);
 }
