@@ -595,7 +595,7 @@ state.
 
 Full set: `propertyChanged`, `motion`, `personDetected`, `strangerDetected`, `doorbellPress`, `petDetection`,
 `packageDelivered`, `packageTaken`, `packageStranded`, `soundDetected`, `cryingDetected`,
-`vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `contactState`,
+`vehicleDetected`, `dogDetected`, `armingModeChanged`, `alarm`, `lockState`, `lockAlarm`, `contactState`,
 `batteryLevel`, `batteryAlert`, `ptzNotify`, `smartLightState`.
 
 When opt-in T8910 history polling is enabled (see [configuration](docker-compose.md)), a new
@@ -607,6 +607,10 @@ records to avoid double delivery.
 A `personDetected` for a recognised person carries `recognized: true` and `person_name`, resolved from the
 HomeBase's face roster. A doorbell that recognises faces itself names them in its push: `person_name` then joins
 them with a comma, and `person_names` lists them.
+
+A smart lock's alarm push is broadcast as `lockAlarm` (needs eufy-sdk 0.9.0): `alarm` names it, for example
+`LOCK_MECHANICAL_ANOMALY` when the bolt could not extend fully, and `eventType` carries its number (519). It says
+nothing about the bolt's state, and no event marks the alarm as over.
 
 The bridge also emits `lockActivity` for discrete C220 (T8506) actions received over MQTT. It includes
 `deviceSn`, numeric `eventType`, `locked`, `method`, `source: "mqtt"`, and `occurredAt` (UTC ISO
