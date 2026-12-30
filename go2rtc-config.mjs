@@ -178,9 +178,11 @@ export async function writeGo2rtcConfig(cfg, devices) {
     "webrtc:",
     `  listen: ":${cfg.go2rtcWebrtcPort ?? 8555}"`,
     "ffmpeg:",
-    '  eufy_h264: "-analyzeduration 0 -probesize 32768 -f h264 -i {input}"',
-    '  eufy_hevc: "-analyzeduration 0 -probesize 32768 -f hevc -i {input}"',
-    '  eufy_probe: "-analyzeduration 0 -probesize 32768 -i {input}"',
+    // `-thread_type slice`: by default ffmpeg decodes several frames at once and holds back about one per thread.
+    // A converted (TRANSCODE_H264) picture then ran 0.3-1 s behind its sound. A copied feed is not decoded.
+    '  eufy_h264: "-thread_type slice -analyzeduration 0 -probesize 32768 -f h264 -i {input}"',
+    '  eufy_hevc: "-thread_type slice -analyzeduration 0 -probesize 32768 -f hevc -i {input}"',
+    '  eufy_probe: "-thread_type slice -analyzeduration 0 -probesize 32768 -i {input}"',
     '  eufy_audio_timestamps: "-af asetpts=N/SR/TB"',
   ];
   const yaml = lines.join("\n") + "\n" + stringify({ streams: Object.fromEntries(streams) }, { lineWidth: 0 });

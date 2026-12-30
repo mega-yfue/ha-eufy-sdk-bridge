@@ -202,7 +202,11 @@ test("known indoor H.264 feeds bypass format probing without transcoding or losi
     { sn: "UNKNOWN", stream: "/stream/UNKNOWN" },
   ]);
   assert.deepEqual(sns, ["INDOOR1", "INDOOR2", "OTHER", "UNKNOWN"]);
-  assert.ok(yaml.includes('ffmpeg:\n  eufy_h264: "-analyzeduration 0 -probesize 32768 -f h264 -i {input}"\n'));
+  assert.ok(
+    yaml.includes(
+      'ffmpeg:\n  eufy_h264: "-thread_type slice -analyzeduration 0 -probesize 32768 -f h264 -i {input}"\n',
+    ),
+  );
   for (const sn of ["INDOOR1", "INDOOR2"]) {
     assert.ok(
       yaml.includes(`${sn}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${sn}#video=copy#async#input=eufy_h264\n`),
@@ -221,9 +225,11 @@ test("a known H.265 feed bypasses format probing with the eufy_hevc template", a
     { sn: "LOCK", model: "T8530", stream: "/stream/LOCK" },
     { sn: "INDOOR", model: "T8410", stream: "/stream/INDOOR" },
   ]);
-  assert.ok(yaml.includes('  eufy_hevc: "-analyzeduration 0 -probesize 32768 -f hevc -i {input}"\n'));
+  assert.ok(
+    yaml.includes('  eufy_hevc: "-thread_type slice -analyzeduration 0 -probesize 32768 -f hevc -i {input}"\n'),
+  );
   // A model that is not listed is probed for its codec, but not for its frame rate (~3 s per start).
-  assert.ok(yaml.includes('  eufy_probe: "-analyzeduration 0 -probesize 32768 -i {input}"\n'));
+  assert.ok(yaml.includes('  eufy_probe: "-thread_type slice -analyzeduration 0 -probesize 32768 -i {input}"\n'));
   assert.ok(yaml.includes("SOLO:\n    - ffmpeg:http://127.0.0.1:3000/stream/SOLO#video=copy#async#input=eufy_hevc\n"));
   // The T8530 has sent both H.264 and H.265 depending on how its live view starts: keep the probe.
   assert.ok(yaml.includes("LOCK:\n    - ffmpeg:http://127.0.0.1:3000/stream/LOCK#video=copy#async#input=eufy_probe\n"));

@@ -120,7 +120,10 @@ test("late HEVC cameras retain the merged input template while mixed-codec model
   assert.equal(added[2].sources[1], "http://127.0.0.1:3300/audio/HEVC?view=1");
   assert.equal(added[2].sources[2], "ffmpeg:HEVC_view_1#audio=opus#raw=eufy_audio_timestamps");
   assert.match(added[3].sources[0], /#video=copy#async#input=eufy_probe$/);
-  assert.equal((await f.saved()).ffmpeg.eufy_hevc, "-analyzeduration 0 -probesize 32768 -f hevc -i {input}");
+  assert.equal(
+    (await f.saved()).ffmpeg.eufy_hevc,
+    "-thread_type slice -analyzeduration 0 -probesize 32768 -f hevc -i {input}",
+  );
 });
 
 test("empty discovery retains cached cameras and leaves existing viewers untouched", async (t) => {
