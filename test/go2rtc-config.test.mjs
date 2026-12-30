@@ -88,14 +88,17 @@ test("an unreadable saved registry is reported without overwriting its contents"
 test("every camera stream is generated with #async", async () => {
   const { yaml, sns } = await generate();
   assert.deepEqual(sns, ["CAM1", "CAM2"]);
-  assert.match(yaml, /\n {2}CAM1:\n {4}- ffmpeg:http:\/\/127\.0\.0\.1:3000\/stream\/CAM1#video=copy#async\n/);
+  assert.match(
+    yaml,
+    /\n {2}CAM1:\n {4}- ffmpeg:http:\/\/127\.0\.0\.1:3000\/stream\/CAM1#video=copy#async#input=eufy_probe\n/,
+  );
 });
 
 test("each camera's audio is read by go2rtc itself, with an Opus loopback for WebRTC", async () => {
   const { yaml } = await generate();
   assert.ok(
     yaml.includes(
-      "#async\n    - http://127.0.0.1:3000/audio/CAM1\n    - ffmpeg:CAM1#audio=opus#raw=eufy_audio_timestamps\n",
+      "#async#input=eufy_probe\n    - http://127.0.0.1:3000/audio/CAM1\n    - ffmpeg:CAM1#audio=opus#raw=eufy_audio_timestamps\n",
     ),
   );
   assert.equal(parse(yaml).ffmpeg.eufy_audio_timestamps, "-af asetpts=N/SR/TB");
@@ -105,7 +108,7 @@ test("each camera's audio is read by go2rtc itself, with an Opus loopback for We
 test("a camera listed in NO_AUDIO gets no audio source and no Opus loopback, others keep theirs", async () => {
   const { yaml } = await generate({ noAudio: ["CAM1"] });
   const { streams } = parse(yaml);
-  assert.deepEqual(streams.CAM1, ["ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async"]);
+  assert.deepEqual(streams.CAM1, ["ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async#input=eufy_probe"]);
   assert.ok(streams.CAM2.includes("http://127.0.0.1:3000/audio/CAM2"));
   assert.equal(restreamCarriesLiveAudio({ noAudio: ["CAM1"] }, "CAM1"), false);
   assert.equal(restreamCarriesLiveAudio({ noAudio: ["CAM1"] }, "CAM2"), true);
@@ -126,7 +129,7 @@ test("secondary NVR audio and Opus loopback retain the advertised optical source
   ]);
   assert.ok(
     yaml.includes(
-      "CAMERA_S4_view_1:\n    - ffmpeg:http://127.0.0.1:3000/stream/CAMERA_S4?view=1#video=copy#async\n    - http://127.0.0.1:3000/audio/CAMERA_S4?view=1\n    - ffmpeg:CAMERA_S4_view_1#audio=opus#raw=eufy_audio_timestamps\n",
+      "CAMERA_S4_view_1:\n    - ffmpeg:http://127.0.0.1:3000/stream/CAMERA_S4?view=1#video=copy#async#input=eufy_probe\n    - http://127.0.0.1:3000/audio/CAMERA_S4?view=1\n    - ffmpeg:CAMERA_S4_view_1#audio=opus#raw=eufy_audio_timestamps\n",
     ),
   );
 });
@@ -139,23 +142,25 @@ const CAP = "#raw=-maxrate 1500k -bufsize 1000k";
 test("a camera listed for transcoding is converted to H.264 at the set width, rate-capped", async () => {
   const { yaml } = await generate({ transcodeH264: ["CAM2"], transcodeWidth: 1280 });
   assert.ok(
-    yaml.includes(`    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264#width=1280#height=-2${CAP}#async\n`),
+    yaml.includes(
+      `    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264#width=1280#height=-2${CAP}#async#input=eufy_probe\n`,
+    ),
   );
-  assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async\n"));
+  assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/CAM1#video=copy#async#input=eufy_probe\n"));
 });
 
 test("a converted camera takes the configured bitrate cap, its buffer two thirds of it", async () => {
   const { yaml } = await generate({ transcodeH264: ["CAM2"], transcodeMaxrateKbps: 3000 });
   assert.ok(
     yaml.includes(
-      "    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264#raw=-maxrate 3000k -bufsize 2000k#async\n",
+      "    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264#raw=-maxrate 3000k -bufsize 2000k#async#input=eufy_probe\n",
     ),
   );
 });
 
 test("a camera listed for transcoding keeps its own size when no width is set, still rate-capped", async () => {
   const { yaml } = await generate({ transcodeH264: ["CAM2"] });
-  assert.ok(yaml.includes(`    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264${CAP}#async\n`));
+  assert.ok(yaml.includes(`    - ffmpeg:http://127.0.0.1:3000/stream/CAM2#video=h264${CAP}#async#input=eufy_probe\n`));
 });
 
 test("a device without a stream path is left out", async () => {
@@ -204,7 +209,9 @@ test("known indoor H.264 feeds bypass format probing without transcoding or losi
     );
   }
   for (const sn of ["OTHER", "UNKNOWN"]) {
-    assert.ok(yaml.includes(`${sn}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${sn}#video=copy#async\n`));
+    assert.ok(
+      yaml.includes(`${sn}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${sn}#video=copy#async#input=eufy_probe\n`),
+    );
   }
 });
 
@@ -215,9 +222,11 @@ test("a known H.265 feed bypasses format probing with the eufy_hevc template", a
     { sn: "INDOOR", model: "T8410", stream: "/stream/INDOOR" },
   ]);
   assert.ok(yaml.includes('  eufy_hevc: "-analyzeduration 0 -probesize 32768 -f hevc -i {input}"\n'));
+  // A model that is not listed is probed for its codec, but not for its frame rate (~3 s per start).
+  assert.ok(yaml.includes('  eufy_probe: "-analyzeduration 0 -probesize 32768 -i {input}"\n'));
   assert.ok(yaml.includes("SOLO:\n    - ffmpeg:http://127.0.0.1:3000/stream/SOLO#video=copy#async#input=eufy_hevc\n"));
   // The T8530 has sent both H.264 and H.265 depending on how its live view starts: keep the probe.
-  assert.ok(yaml.includes("LOCK:\n    - ffmpeg:http://127.0.0.1:3000/stream/LOCK#video=copy#async\n"));
+  assert.ok(yaml.includes("LOCK:\n    - ffmpeg:http://127.0.0.1:3000/stream/LOCK#video=copy#async#input=eufy_probe\n"));
   assert.ok(
     yaml.includes("INDOOR:\n    - ffmpeg:http://127.0.0.1:3000/stream/INDOOR#video=copy#async#input=eufy_h264\n"),
   );
@@ -255,14 +264,16 @@ test("a camera listed for transcoding has every optical view converted", async (
     { sn: "SINGLE", model: "T8P00", stream: "/stream/SINGLE" },
   ]);
   assert.ok(
-    yaml.includes(`    - ffmpeg:http://127.0.0.1:3000/stream/DUAL#video=h264#width=1920#height=-2${CAP}#async\n`),
+    yaml.includes(
+      `    - ffmpeg:http://127.0.0.1:3000/stream/DUAL#video=h264#width=1920#height=-2${CAP}#async#input=eufy_probe\n`,
+    ),
   );
   assert.ok(
     yaml.includes(
-      `    - ffmpeg:http://127.0.0.1:3000/stream/DUAL?view=1#video=h264#width=1920#height=-2${CAP}#async\n`,
+      `    - ffmpeg:http://127.0.0.1:3000/stream/DUAL?view=1#video=h264#width=1920#height=-2${CAP}#async#input=eufy_probe\n`,
     ),
   );
-  assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/SINGLE#video=copy#async\n"));
+  assert.ok(yaml.includes("    - ffmpeg:http://127.0.0.1:3000/stream/SINGLE#video=copy#async#input=eufy_probe\n"));
 });
 
 test("go2rtc config includes the backchannel source only for talkback-capable cameras (primary view)", async () => {
@@ -336,8 +347,11 @@ test("the recorder stream follows transcoding and NO_AUDIO like the primary stre
     (await generate({ transcodeH264: ["CAM1"], transcodeWidth: 1280, noAudio: ["CAM1"] })).yaml,
   );
   assert.deepEqual(streams.CAM1_live, [
-    `ffmpeg:http://127.0.0.1:3000/stream/CAM1?instant=0#video=h264#width=1280#height=-2${CAP}#async`,
+    `ffmpeg:http://127.0.0.1:3000/stream/CAM1?instant=0#video=h264#width=1280#height=-2${CAP}#async#input=eufy_probe`,
   ]);
   assert.equal(streams.CAM2_live.length, 3);
-  assert.equal(streams.CAM2_live[0], "ffmpeg:http://127.0.0.1:3000/stream/CAM2?instant=0#video=copy#async");
+  assert.equal(
+    streams.CAM2_live[0],
+    "ffmpeg:http://127.0.0.1:3000/stream/CAM2?instant=0#video=copy#async#input=eufy_probe",
+  );
 });

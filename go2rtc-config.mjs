@@ -57,8 +57,11 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
     // cold battery camera cost ~3 s before the first frame (measured on a T8170: 9.6-10.2 s -> 6.3-7.3 s).
     // Use a named template: inline {input} is interpreted as a go2rtc source replacement.
     // Models whose raw feed codec is known (src/camera-codecs.mjs) tell ffmpeg the format instead of probing.
+    // Any other model is still probed, since one model can send either codec (a T8214 sends H.265 on an NVR), but
+    // only for as long as naming the codec and size takes. ffmpeg's default probe also measures the frame rate:
+    // that held each start for ~3 s, and the viewer then waited for the next keyframe on top.
     const codec = modelVideoCodec(d.model);
-    const input = codec === "h264" ? "#input=eufy_h264" : codec === "hevc" ? "#input=eufy_hevc" : "";
+    const input = codec === "h264" ? "#input=eufy_h264" : codec === "hevc" ? "#input=eufy_hevc" : "#input=eufy_probe";
     // TRANSCODE_H264 names the physical camera, so every optical view it advertises is converted alike.
     const video = videoParams(cfg, d.sn);
     for (const view of (d.views ?? [{ id: d.sn, stream: d.stream }]).flatMap((view) => [
@@ -177,6 +180,7 @@ export async function writeGo2rtcConfig(cfg, devices) {
     "ffmpeg:",
     '  eufy_h264: "-analyzeduration 0 -probesize 32768 -f h264 -i {input}"',
     '  eufy_hevc: "-analyzeduration 0 -probesize 32768 -f hevc -i {input}"',
+    '  eufy_probe: "-analyzeduration 0 -probesize 32768 -i {input}"',
     '  eufy_audio_timestamps: "-af asetpts=N/SR/TB"',
   ];
   const yaml = lines.join("\n") + "\n" + stringify({ streams: Object.fromEntries(streams) }, { lineWidth: 0 });

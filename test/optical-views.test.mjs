@@ -228,7 +228,7 @@ test("Full HD flows through advertised sources, HTTP and go2rtc without replacin
     assert.ok(
       config.includes(
         `  ${source.id}:\n` +
-          `    - ffmpeg:http://127.0.0.1:3000${source.stream}#video=copy#async\n` +
+          `    - ffmpeg:http://127.0.0.1:3000${source.stream}#video=copy#async#input=eufy_probe\n` +
           `    - http://127.0.0.1:3000${audioPath}\n` +
           `    - ffmpeg:${source.id}#audio=opus#raw=eufy_audio_timestamps`,
       ),
@@ -300,8 +300,12 @@ test("go2rtc registers each advertised view without replacing the primary source
   const file = path.join(h.dir, "go2rtc.yaml");
   await writeGo2rtcConfig({ go2rtcConfig: file, selfHost: "127.0.0.1", port: 3000 }, devices);
   const yaml = await fs.readFile(file, "utf8");
-  assert.ok(yaml.includes(`${SN}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}#video=copy#async`));
-  assert.ok(yaml.includes(`${SN}_view_1:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}?view=1#video=copy#async`));
+  assert.ok(yaml.includes(`${SN}:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}#video=copy#async#input=eufy_probe`));
+  assert.ok(
+    yaml.includes(
+      `${SN}_view_1:\n    - ffmpeg:http://127.0.0.1:3000/stream/${SN}?view=1#video=copy#async#input=eufy_probe`,
+    ),
+  );
 });
 
 test("stream.start selects an advertised view and returns URLs without opening video", async (t) => {
