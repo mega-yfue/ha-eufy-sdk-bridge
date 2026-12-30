@@ -482,3 +482,36 @@ test("archive: a queue file's drive path for another recording is dropped", asyn
   clearInterval(ctx.state.timers.recordings);
   assert.deepEqual(Object.keys(calls.download[0]).sort(), ["cipherId", "recording", "sn"]);
 });
+
+/** CAM1 has no recording today; CAM2 has one on the drive. The day before, CAM1 has one on each storage. */
+const earlierDay = (over = {}) =>
+  setup({
+    stationSn: HB3,
+    rows: [driveRow("CAM2", "20260103120000")],
+    history: () => [camRow("CAM1", "20260102120000", "hdd_data0", "Camera01"), row("CAM1", "20260102130000")],
+    ...over,
+  });
+
+test("earlier day: a listed recording is asked for where its row names it, with no row of its camera today", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const { handler, calls } = earlierDay();
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  await get(handler, "/recording/CAM1/20260102120000.mp4");
+  t.mock.timers.tick(45 * MIN); // the day's list is no longer served again
+  await get(handler, "/recordings/CAM2?day=2026-01-01");
+  await get(handler, "/recording/CAM1/20260102120000.mp4");
+  const onDrive = onVolume("hdd_data0", "20260102120000", "Camera01");
+  assert.deepEqual(
+    calls.download.map((c) => c.storagePath),
+    [onDrive, onDrive],
+  );
+});
+
+test("earlier day: a recording listed on internal storage is not guessed on the drive", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const { handler, calls } = earlierDay({ rows: [driveRow("CAM1", "20260103120000")] });
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  await get(handler, "/recording/CAM1/20260102130000.mp4");
+  assert.equal(calls.download.length, 1);
+  assert.equal(calls.download[0].storagePath, undefined);
+});

@@ -132,6 +132,11 @@ export function createRecordings(ctx) {
   const reads = new Map();
   /** Per `${station}/${day}`, an earlier day's list as `{ at, list }`, `list` a promise shared by every caller. */
   const days = new Map();
+  /**
+   * Per station, where every recording of the earlier days listed so far is kept, as a snapshot's `paths`. Kept
+   * past DAY_LIST_MS: a listed recording may be asked for later, and it stays where it was recorded.
+   */
+  const dayPaths = new Map();
   /** Per station, when a download last started a list read of its own. */
   const lookups = new Map();
   /**
@@ -232,7 +237,11 @@ export function createRecordings(ctx) {
     const read = () => eufy.readStationHistory(stationSn, stamp, { signal: AbortSignal.timeout(DAY_READ_MS) });
     const rows = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
     // the station's range can take in a row of the neighbouring day
-    return byCameraOf(rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp)));
+    const byCamera = byCameraOf(rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp)));
+    if (!dayPaths.has(stationSn)) dayPaths.set(stationSn, new Map());
+    const paths = dayPaths.get(stationSn);
+    for (const rec of [...byCamera.values()].flat()) paths.set(`${rec.deviceSn}/${rec.name}`, rec.storagePath ?? null);
+    return byCamera;
   }
 
   /**
@@ -260,25 +269,26 @@ export function createRecordings(ctx) {
   }
 
   /**
-   * Where `snap` places recording `name` of camera `sn`, as `{ storagePath, guessed }`. A listed recording
-   * takes the path its row named (none on internal storage); one no row in the list named (an older day) is
-   * guessed in the camera's drive folder. Neither: `{}`.
+   * Where a station's `snap` and its earlier days' `older` paths place recording `name` of camera `sn`, as
+   * `{ storagePath, guessed }`. A listed recording takes the path its row named (none on internal storage); one
+   * on no list read so far is guessed in the camera's drive folder. Neither: `{}`.
    */
-  function placeIn(snap, sn, name) {
+  function placeIn(snap, older, sn, name) {
     const key = `${sn}/${name}`;
-    if (snap?.paths.has(key)) return { storagePath: snap.paths.get(key) ?? undefined, guessed: false };
+    const named = [snap?.paths, older].find((paths) => paths?.has(key));
+    if (named) return { storagePath: named.get(key) ?? undefined, guessed: false };
     const dir = snap?.dirs.get(sn);
     return dir ? { storagePath: `${dir}/${name.slice(0, 6)}/${name}/${name}.zxvideo`, guessed: true } : {};
   }
 
   /**
-   * Download recording `name` of camera `sn` from where its station's snapshot places it. A guess is tried
+   * Download recording `name` of camera `sn` from where its station's lists place it. A guess is tried
    * on the drive and on internal storage, the likelier first; the other only when the station answered
    * that it holds nothing at the first, so no frame of an unanswered transfer can reach the second. A guess
    * the SDK refuses for the camera's channel (the camera moved) drops the camera's folder.
    */
-  async function downloadAt(cam, snap, sn, name, cipherId) {
-    const { storagePath, guessed } = placeIn(snap, sn, name);
+  async function downloadAt(cam, snap, older, sn, name, cipherId) {
+    const { storagePath, guessed } = placeIn(snap, older, sn, name);
     const internal = () => cam.downloadRecording({ recording: name, cipherId });
     const atDrive = () => cam.downloadRecording({ recording: name, cipherId, storagePath });
     if (!storagePath) return internal();
@@ -354,14 +364,16 @@ export function createRecordings(ctx) {
     const found = await cameraOf(sn);
     if (!found.cam) return found;
     let snap;
+    let older;
     try {
       const stationSn = await stationOf(sn, found.device);
       if (stationSn) snap = await snapshotFor(stationSn);
+      if (String(stationSn).startsWith("T8030")) older = dayPaths.get(stationSn);
     } catch (e) {
       log(`/recording ${sn} ${name}: finding its station failed: ${e?.message ?? e}`);
     }
     try {
-      const clip = await downloadAt(found.cam, snap, sn, name, cipherId);
+      const clip = await downloadAt(found.cam, snap, older, sn, name, cipherId);
       const file = path.join(ctx.eventImageDir, `recording-${sn}-${name}-${randomUUID()}.mp4`); // one per request
       const mp4 = await muxToBuffer(clip, file);
       log(
