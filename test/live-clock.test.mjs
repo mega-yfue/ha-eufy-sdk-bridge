@@ -74,15 +74,52 @@ test("sound whose clock is far from the picture's is paced by itself", () => {
   assert.equal(clock.due("video", 5050, 5050), 5450);
 });
 
-test("a camera clock that steps back is followed again after two windows at the latest", () => {
-  const clock = createLiveClock();
-  for (let t = 0; t < 1000; t += 50) clock.due("video", 100_000 + t, 100_000 + t);
-  let due;
-  for (let t = 1000; t <= 22_000; t += 50) {
-    due = clock.due("video", 60_000 + t, 100_000 + t) - (100_000 + t);
-    if (t < 9000) assert.ok(due <= 0, "until then nothing is held");
+/** How long each frame of a 20 fps view is held, `stampAt(ms)` being its camera time `ms` after the start. */
+function holds(clock, kind, forMs, stampAt, arrivedAt = (ms) => 100_000 + ms) {
+  const out = [];
+  for (let ms = 0; ms < forMs; ms += 50) out.push(clock.due(kind, stampAt(ms), arrivedAt(ms)) - arrivedAt(ms));
+  return out;
+}
+
+test("a camera clock that steps back or ahead is followed after half a second", () => {
+  for (const [step, meanwhile] of [
+    [-40_000, 0],
+    [40_000, 400],
+  ]) {
+    const held = holds(createLiveClock(), "video", 5000, (ms) => 100_000 + ms + (ms >= 1000 ? step : 0));
+    assert.deepEqual(new Set(held.slice(20, 30)), new Set([meanwhile]), `step ${step}: until then`);
+    assert.deepEqual(new Set(held.slice(30)), new Set([400]), `step ${step}: held again`);
   }
-  assert.equal(due, 400);
+});
+
+test("one frame with a camera time far ahead or behind leaves the clock alone", () => {
+  for (const wrong of [5000, -5000]) {
+    const held = holds(createLiveClock(), "video", 3000, (ms) => 100_000 + ms + (ms === 1000 ? wrong : 0));
+    held.splice(20, 1);
+    assert.deepEqual(new Set(held), new Set([400]), `${wrong} ms`);
+  }
+});
+
+test("a burst after a long stall goes out at once and does not move the clock", () => {
+  const arrivedAt = (ms) => 100_000 + (ms >= 1000 && ms < 3000 ? 3000 : ms);
+  const held = holds(createLiveClock(), "video", 5000, (ms) => 100_000 + ms, arrivedAt);
+  assert.ok(held.slice(20, 52).every((ms) => ms <= 0));
+  assert.deepEqual(new Set(held.slice(60)), new Set([400]));
+});
+
+test("a skew around the limit does not flip the sound's delay", () => {
+  const clock = createLiveClock();
+  let last;
+  let flips = 0;
+  for (let ms = 0; ms < 240_000; ms += 50) {
+    const at = 100_000 + ms;
+    clock.due("video", at, at);
+    const skew = ms % 60_000 < 30_000 ? 290 : 310; // each for longer than the fastest frame counts
+    const delay = clock.due("audio", at + skew, at) - at - skew;
+    if (last !== undefined && Math.abs(delay - last) > 100) flips++;
+    last = delay;
+  }
+  assert.ok(flips <= 1, `${flips} flips`);
 });
 
 test("/audio frames are held to their time, in order, and leaving cancels the one waiting", async (t) => {
