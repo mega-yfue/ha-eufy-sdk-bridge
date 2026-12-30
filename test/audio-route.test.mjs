@@ -51,7 +51,7 @@ async function setup({ live = true, views = [0], outputs = [], dir, env = {}, de
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw", ...env });
   const state = createState();
   state.flags.ready = true;
-  const t = { state, broadcasts: [], handles: [], readableOpens: 0, dropped: [], failures: [] };
+  const t = { state, broadcasts: [], handles: [], log: [], readableOpens: 0, dropped: [], failures: [] };
   const camera = {
     views: () => views,
     ...(outputs.length ? { outputResolutions: () => outputs } : {}),
@@ -71,7 +71,7 @@ async function setup({ live = true, views = [0], outputs = [], dir, env = {}, de
     ...config,
     state,
     eventImageDir: dir,
-    eventLog: () => {},
+    eventLog: (line) => void t.log.push(line),
     broadcast: (msg) => void t.broadcasts.push(msg),
     noteStreamOpened: () => {},
     noteStreamFailure: (sn) => void t.failures.push(sn),
@@ -194,6 +194,17 @@ test("the viewer leaving releases the live() consumer", async () => {
     await until(() => h.stops === 1, "consumer stopped");
     await until(() => !t.state.streaming.has("CAM1"), "streaming cleared");
     assert.equal(t.broadcasts.filter((b) => b.event === "streamState" && b.active === false).length, 1);
+  } finally {
+    await t.close();
+  }
+});
+
+test("the log names an /audio request /audio, not /stream", async () => {
+  const t = await setup({ live: false });
+  try {
+    await fetch(`http://127.0.0.1:${t.port}/audio/CAM1`);
+    assert.match(t.log[0], /^\/audio CAM1 requested by /);
+    assert.ok(!t.log.some((line) => /^\/stream .* requested by /.test(line)));
   } finally {
     await t.close();
   }
