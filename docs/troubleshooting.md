@@ -125,6 +125,18 @@ while everything else still looks connected; one confirmed case was Tailscale Ma
 `EAI_AGAIN` or push reconnect errors in the log. To confirm, run the bridge (or any eufy client) on
 another machine on the same LAN: if events arrive there, the problem is the host's network.
 
+If push is connected and the network is fine, eufy may not be sending anything. Trigger an event, such as a
+doorbell ring, and open `/healthz`: `pushConnected: true` with `pushMessages: 0` means nothing arrived. First
+check that the eufy app gets notifications for that device on the same account. If it does, turn on
+`legacy_push` in the add-on, or set `EUFY_LEGACY_PUSH=1`, and restart. The bridge then also registers with
+eufy's older push service, which made events arrive on an account with this problem.
+
+- The log should say `[legacy push] push token registered with eufy's older service`.
+- If it says eufy emailed a 2FA code, set it as `legacy_push_code` or `EUFY_LEGACY_PUSH_CODE` and restart.
+- After any other `[legacy push]` error, don't keep restarting: every start may sign in again, and eufy can
+  lock an account after repeated attempts.
+- This is a second sign-in. It might sign out another eufy client on the account, such as eufy-security-ws.
+
 ## Live view takes a while to start on a battery camera
 
 A battery camera sleeps, and live view first has to wake it and open a session. Turn on `prewarm` /
