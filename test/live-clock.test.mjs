@@ -127,7 +127,7 @@ test("/audio frames are held to their time, in order, and leaving cancels the on
   const handle = new EventEmitter();
   let stops = 0;
   handle.stop = () => void stops++;
-  const opening = openAdts(handle, { clock: createLiveClock() });
+  const opening = openAdts(handle, { clock: createLiveClock(), gaps: { filledMs: 0, before: () => [] } });
   const data = silentAdtsFrame({ mpeg2: 0, profile: 1, rateIndex: 8, channels: 1 });
   const push = (stamp) => handle.emit("audio", { codec: "aac-lc", data, sourceTimestamp: stamp });
   push(1000);

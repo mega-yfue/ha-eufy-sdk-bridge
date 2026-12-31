@@ -6,6 +6,7 @@
 // sound costs no second P2P session. Measured on a T8200: codec id 0 (aac-lc), every frame one ADTS frame
 // (16 kHz), ~15.6 frames/s — the bytes are served exactly as the station sent them.
 import { Readable } from "node:stream";
+import { createGapFiller } from "./audio-gaps.mjs";
 import { adtsFormat } from "./audio-primer.mjs";
 import { paced } from "./live-clock.mjs";
 
@@ -42,9 +43,14 @@ export const isNoAudioEvidence = (e) => isNoLiveAudio(e) && (e.reason === "codec
  * `until`: the response. When it closes before any audio, the consumer is released, or it would hold the camera open.
  * `clock` (live-clock.mjs): each frame is held until its time on that clock, which the view's /stream shares.
  *
+ * `onEnd(filledMs)` hears, once the Readable is closed, how much lost audio was filled with silence (audio-gaps.mjs).
+ *
  * Destroying the Readable stops the consumer, which releases the shared pull.
  */
-export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = false, until, clock } = {}) {
+export function openAdts(
+  handle,
+  { quietMs = 3000, timeoutMs = 20000, primed = false, until, clock, onEnd, gaps = createGapFiller() } = {},
+) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let quiet;
@@ -60,6 +66,7 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = f
       read() {}, // ~3 KB/s: nothing for backpressure to save, and pausing would hold the shared source's queue
       destroy(err, cb) {
         stop();
+        onEnd?.(gaps.filledMs);
         cb(err);
       },
     });
@@ -97,7 +104,8 @@ export function openAdts(handle, { quietMs = 3000, timeoutMs = 20000, primed = f
         giveUp("the first audio frame has no AAC-LC ADTS header", "codec");
         return;
       }
-      out.push(clock ? { frame, timestampMs: Date.now() } : frame.data);
+      for (const next of [...gaps.before(frame), frame])
+        out.push(clock ? { frame: next, timestampMs: Date.now() } : next.data);
       if (settled) return;
       settle();
       resolve(

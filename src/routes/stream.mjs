@@ -297,10 +297,15 @@ export function createStreamRoute(ctx, shared) {
           ((desc?.model === "T8E00" && view < 2) || (["T8P00", "T8P10"].includes(desc?.model) && view === 0)) &&
           client.powerTierOf?.(sn) === "wired";
         const clock = stamped && restreamCarriesLiveAudio(cfg, sn) ? liveClock(source.id) : undefined;
+        const onAudioEnd = (filledMs) => {
+          if (filledMs)
+            ctx.eventLog?.(`/audio ${sn} → ${(filledMs / 1000).toFixed(1)} s of lost sound was sent as silence`);
+        };
         const openFeed =
           kind === "audio"
             ? cam?.live &&
-              (async (opts) => openAdts(await cam.live(opts), { primed: Boolean(audioFormat), until: res, clock }))
+              (async (opts) =>
+                openAdts(await cam.live(opts), { primed: Boolean(audioFormat), until: res, clock, onEnd: onAudioEnd }))
             : liveFeedOpener(cam, {
                 pace: stamped,
                 clock,
