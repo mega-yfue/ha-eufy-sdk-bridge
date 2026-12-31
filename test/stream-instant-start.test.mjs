@@ -69,6 +69,7 @@ async function setup({ env = {}, keyframe = true, model } = {}) {
     noteStreamOpened: () => {},
     noteStreamFailure: (sn) => void t.failures.push(sn),
     streamBackoffMs: () => 0,
+    go2rtcDelivers: async (name) => t.delivers?.(name) ?? null,
     dropStreamClient: (sn) => void t.dropped.push(sn),
     streamClientFor: async () => {
       t.clients++;
@@ -655,6 +656,34 @@ test("?instant=0 waits for live video even with a kept keyframe", async () => {
     assert.equal(out.status, 200);
     assert.equal(out.bytes().toString(), "live", "nothing before the live video");
     assert.ok(!t.log.some((l) => l.includes("answered at once")));
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant=0 repeats the first live keyframe until go2rtc sends to the recorder", async () => {
+  const t = await setup({ keyframe: false });
+  try {
+    let playing = false;
+    const asked = new Set();
+    t.delivers = (name) => (asked.add(name), playing);
+    const p = pull(t, "/stream/CAM1?instant=0");
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].write(KEYFRAME);
+    await until(() => leadingKeyframes(p.bytes()) >= 2, "the keyframe repeats");
+    t.feeds[0].write(Buffer.from("after"));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(!p.bytes().includes("after"), "live video waits for the recorder");
+    playing = true;
+    await until(() => p.bytes().includes("after"), "live video follows");
+    assert.ok(
+      p
+        .bytes()
+        .subarray(-KEYFRAME.length - 5)
+        .equals(Buffer.concat([KEYFRAME, Buffer.from("after")])),
+    );
+    assert.deepEqual([...asked], ["CAM1_live"]);
+    p.req.destroy();
   } finally {
     await t.close();
   }
