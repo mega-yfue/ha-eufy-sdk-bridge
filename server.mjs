@@ -40,6 +40,7 @@ import { createRecordings } from "./src/recordings.mjs";
 import { createRecordingArchive } from "./src/recording-archive.mjs";
 import { createPersonHistory } from "./src/nvr-person-history.mjs";
 import { createMotionHistory } from "./src/motion-history.mjs";
+import { createLegacyPush } from "./src/legacy-push.mjs";
 import { createStationStorage } from "./src/station-storage.mjs";
 import { createHttpHandler } from "./src/http-routes.mjs";
 import { createWsServer } from "./src/ws-server.mjs";
@@ -102,6 +103,7 @@ Object.assign(
   createPersonHistory(ctx),
   createStationStorage(ctx),
   createMotionHistory(ctx),
+  createLegacyPush(ctx),
 );
 
 const httpServer = http.createServer(createHttpHandler(ctx));
@@ -115,6 +117,7 @@ ctx.listenForSessionExpiry();
 eufy.on("pushConnect", () => {
   state.flags.pushConnected = true;
   state.flags.pushSince = Date.now();
+  void ctx.registerLegacyPush();
 });
 eufy.on("pushDisconnect", () => {
   state.flags.pushConnected = false;
