@@ -88,7 +88,7 @@ export function loadConfig(env = process.env) {
     // phone app under some conditions) presents the same identity and the two displace each other's
     // session / split push delivery. Set a unique value per bridge when you run more than one on an account.
     openudid: env.BRIDGE_OPENUDID || undefined,
-    // Experiment for push that connects but stays silent (see legacy-push.mjs). The code is its 2FA code.
+    // For push that connects but stays silent (see legacy-push.mjs). The code is that sign-in's 2FA code.
     legacyPush: truthy(env.EUFY_LEGACY_PUSH),
     legacyPushCode: env.EUFY_LEGACY_PUSH_CODE?.trim() || undefined,
     go2rtcConfig: env.GO2RTC_CONFIG || "./go2rtc.yaml",

@@ -1,6 +1,6 @@
-// EXPERIMENT (EUFY_LEGACY_PUSH=1), for accounts where push connects but nothing arrives: sign in to eufy's older
+// Opt-in (EUFY_LEGACY_PUSH=1), for accounts where push connects but nothing arrives: sign in to eufy's older
 // "security" service as well and register the bridge's push token there, as eufy-security-client does. The SDK
-// signs in to the newer service only. Belongs in the SDK if it turns out to help.
+// signs in to the newer service only, as the eufy app does, so this lives in the bridge.
 //
 // One sign-in attempt per start at most, and a 2FA code is used once: eufy locks an account after repeated ones.
 import { createCipheriv, createECDH, createHash, randomBytes } from "node:crypto";
@@ -118,7 +118,7 @@ export function createLegacyPush({ cfg, fetch = globalThis.fetch, now = Date.now
     save();
     say(
       NEEDS_CAPTCHA.includes(result)
-        ? "eufy asks for a captcha, which this test can't answer: try again tomorrow"
+        ? "eufy asks for a captcha, which the bridge can't answer here: try again tomorrow"
         : `sign-in refused (${result}): ${msg}`,
     );
     return false;
