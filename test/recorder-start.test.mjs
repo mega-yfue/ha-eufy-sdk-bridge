@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { startOnKeyframe } from "../src/recorder-start.mjs";
+import { deliversVideo, startOnKeyframe } from "../src/recorder-start.mjs";
 
 const nal = (...bytes) => Buffer.from([0, 0, 0, 1, ...bytes]);
 const key = (n) => Buffer.concat([nal(0x67, 1), nal(0x68, 1), nal(0x65, n)]);
@@ -72,4 +72,16 @@ test("a feed that ends during the wait is still sent whole, and stop() ends the 
   const count = left.sent.length;
   await sleep(150);
   assert.equal(left.sent.length, count);
+});
+
+test("go2rtc's own Opus conversion, which takes only the sound, doesn't count as a playing recorder", () => {
+  const consumer = (bytes, ...types) => ({
+    ...(bytes ? { bytes_send: bytes } : {}),
+    senders: types.map((codec_type) => ({ codec: { codec_type } })),
+  });
+  const opus = consumer(316, "audio");
+  assert.equal(deliversVideo(undefined), false);
+  assert.equal(deliversVideo([opus]), false);
+  assert.equal(deliversVideo([opus, consumer(0, "video", "audio")]), false);
+  assert.equal(deliversVideo([opus, consumer(622, "video", "audio")]), true);
 });

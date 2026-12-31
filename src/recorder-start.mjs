@@ -7,6 +7,10 @@
 import { keyframeCodec } from "./live-still.mjs";
 import { startPrimer } from "./stream-primer.mjs";
 
+/** Whether one of go2rtc's `consumers` takes video and has been sent something, so is playing. */
+export const deliversVideo = (consumers) =>
+  (consumers ?? []).some((c) => c?.bytes_send > 0 && c.senders?.some((s) => s?.codec?.codec_type === "video"));
+
 /**
  * Write `first`, the feed's first keyframe, to `res`, and pipe `feed` after it once `isDelivering()` answers true.
  * Null (go2rtc can't be asked) or `maxMs` ends the wait too. Returns a stop() for a response that ended.

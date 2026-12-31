@@ -8,7 +8,7 @@ import { restreamCarriesLiveAudio } from "../../go2rtc-config.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
 import { createLiveClock } from "../live-clock.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
-import { startOnKeyframe } from "../recorder-start.mjs";
+import { deliversVideo, startOnKeyframe } from "../recorder-start.mjs";
 import { placeholderFor } from "../stream-placeholder.mjs";
 import { modelVideoCodec } from "../camera-codecs.mjs";
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "../live-audio.mjs";
@@ -87,7 +87,8 @@ export function createStreamRoute(ctx, shared) {
     }
   }
 
-  // Whether go2rtc has sent anything to a viewer of this stream yet, or null when it cannot be asked.
+  // Whether go2rtc has started sending to a viewer of this stream's video, or null when it cannot be asked. Its own
+  // Opus conversion is listed as a viewer too, but takes the sound only, and before the real viewer plays.
   async function go2rtcDelivers(name) {
     if (ctx.go2rtcDelivers) return ctx.go2rtcDelivers(name); // tests
     try {
@@ -95,7 +96,7 @@ export function createStreamRoute(ctx, shared) {
         signal: AbortSignal.timeout(1000),
       });
       if (!r.ok) return null;
-      return ((await r.json())?.consumers ?? []).some((c) => c?.bytes_send > 0);
+      return deliversVideo((await r.json())?.consumers);
     } catch {
       return null;
     }
