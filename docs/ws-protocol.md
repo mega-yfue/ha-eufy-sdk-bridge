@@ -793,6 +793,11 @@ backchannel. Use it for recorders:
 rtsp://<BRIDGE_SELF_HOST>:<GO2RTC_RTSP_PORT>/<sn>_live
 ```
 
+go2rtc drops the frames that arrive before the recorder has started playing. So for a pull by the bundled go2rtc,
+the bridge repeats the first live keyframe until go2rtc sends to a viewer (usually well under a second, at most
+5 s), then continues from the newest keyframe. Without that, a recording could miss the first keyframe and have
+no picture until the next one, about 4 s later on a battery doorbell.
+
 A live view (Home Assistant's player, WebRTC) should stay on `<sn>`. Its RTSP client waits a fixed 5 s for
 `DESCRIBE`, and only the primed `<sn>` answers in time for a sleeping battery camera. `<sn>_live` answers
 once live video flows, so it suits a consumer that waits longer for `DESCRIBE`; a recorder with its own RTSP

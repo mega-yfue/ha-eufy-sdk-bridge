@@ -8,6 +8,7 @@ import { restreamCarriesLiveAudio } from "../../go2rtc-config.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
 import { createLiveClock } from "../live-clock.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
+import { startOnKeyframe } from "../recorder-start.mjs";
 import { placeholderFor } from "../stream-placeholder.mjs";
 import { modelVideoCodec } from "../camera-codecs.mjs";
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "../live-audio.mjs";
@@ -81,6 +82,20 @@ export function createStreamRoute(ctx, shared) {
       if (!r.ok) return null;
       const data = await r.json();
       return (data?.consumers ?? data?.[sn]?.consumers ?? []).filter(Boolean).length;
+    } catch {
+      return null;
+    }
+  }
+
+  // Whether go2rtc has sent anything to a viewer of this stream yet, or null when it cannot be asked.
+  async function go2rtcDelivers(name) {
+    if (ctx.go2rtcDelivers) return ctx.go2rtcDelivers(name); // tests
+    try {
+      const r = await fetch(`http://127.0.0.1:${go2rtcApiPort}/api/streams?src=${encodeURIComponent(name)}`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (!r.ok) return null;
+      return ((await r.json())?.consumers ?? []).some((c) => c?.bytes_send > 0);
     } catch {
       return null;
     }
@@ -363,8 +378,15 @@ export function createStreamRoute(ctx, shared) {
             "content-type": kind === "audio" ? ADTS_CONTENT_TYPE : "application/octet-stream",
             "cache-control": "no-cache",
           });
-        res.write(first);
-        feed.pipe(res);
+        // A recorder's stream pulled by the bundled go2rtc waits for the recorder to play (see recorder-start.mjs).
+        const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress);
+        let stopStart;
+        if (kind === "stream" && !allowInstant && local && cfg.go2rtcEnable !== false && liveCodec) {
+          stopStart = startOnKeyframe(res, feed, first, { isDelivering: () => go2rtcDelivers(go2rtcName) });
+        } else {
+          res.write(first);
+          feed.pipe(res);
+        }
         // Remember the stream's latest keyframe so the still can show what was last SEEN, not only the
         // last event — without ever waking the camera for it (see live-still.mjs).
         const still =
@@ -383,6 +405,7 @@ export function createStreamRoute(ctx, shared) {
         const cleanup = () => {
           if (cleanedUp) return;
           cleanedUp = true;
+          stopStart?.();
           void still?.flush();
           feed.destroy();
           // pipe() ends the response only on a clean end. A feed that failed (P2P drop, warm-up timeout) or
