@@ -88,6 +88,9 @@ export function loadConfig(env = process.env) {
     // phone app under some conditions) presents the same identity and the two displace each other's
     // session / split push delivery. Set a unique value per bridge when you run more than one on an account.
     openudid: env.BRIDGE_OPENUDID || undefined,
+    // Experiment for push that connects but stays silent (see legacy-push.mjs). The code is its 2FA code.
+    legacyPush: truthy(env.EUFY_LEGACY_PUSH),
+    legacyPushCode: env.EUFY_LEGACY_PUSH_CODE?.trim() || undefined,
     go2rtcConfig: env.GO2RTC_CONFIG || "./go2rtc.yaml",
     // Toggle for the bundled go2rtc process. Useful when running go2rtc as a separate container/service
     // instead of the one bundled here. Default ON to match existing behavior; set GO2RTC_ENABLE=0 to skip
@@ -266,6 +269,7 @@ export function loadConfig(env = process.env) {
   // pushStore the SDK falls back to MemoryFcmStore and re-registers a fresh token on every restart —
   // wasted work, and it's what makes a same-identity collision bite rather than self-correct (issue #30).
   cfg.pushSession = path.join(path.dirname(cfg.session), ".eufy-fcm.json");
+  cfg.legacyPushSession = path.join(path.dirname(cfg.session), ".eufy-legacy.json");
   // This install's stable identity (see bridge-id.mjs), in the same data dir.
   cfg.bridgeIdFile = path.join(path.dirname(cfg.session), ".bridge-id");
 
