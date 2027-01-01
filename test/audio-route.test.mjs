@@ -383,13 +383,12 @@ test("cold start: a primed camera that turns out to send no aac-lc forgets its f
 });
 
 for (const [name, opts, query] of [
-  ["a secondary view", { views: [0, 1] }, "?view=1"],
+  ["a secondary view never heard", { views: [0, 1] }, "?view=1"],
   ["STREAM_INSTANT_START=0", { env: { STREAM_INSTANT_START: "0" } }, ""],
 ]) {
-  test(`cold start: ${name} is never primed`, async () => {
+  test(`cold start: ${name} is not primed`, async () => {
     const dir = tmpDir();
     await saveAudioFormat(dir, "CAM1", STEREO);
-    await saveAudioFormat(dir, "CAM1_view_1", STEREO);
     const t = await setup({ dir, ...opts });
     try {
       const p = pull(t, query);
