@@ -68,6 +68,19 @@ test("a HomeBase's settings answer shows each camera's power settings and no oth
   );
 });
 
+test("a station's channels are shown with the model of the camera on them", () => {
+  const device = (sn, stationSn, device_channel) => ({ sn, stationSn, raw: { device_channel } });
+  const devices = [
+    device(SN, SN, 255),
+    device("T8416P0000000000", SN, 3),
+    device("T8160P0000000000", "T8010P0000000000", 0),
+    device("T8600P0000000000", SN, undefined),
+  ];
+  const channelParams = { 0: { 1035: "0" }, 3: { 6250: "1" }, 255: { 1224: "0" } };
+  const line = settingsAnswerSummary(frame(1103, Buffer.alloc(40), { channel: 255, channelParams }), devices);
+  assert.match(line, / ch0: 1 .*; ch3 \(T8416\): 1 settings, 1035=absent 6250=1; ch255: 1 /);
+});
+
 test("a camera's own settings answer is read too, and a power value that is not a short number is not printed", () => {
   const line = settingsAnswerSummary(frame(1103, Buffer.alloc(40), { channel: 2, params: { 6250: "Synthetic" } }));
   assert.match(line, /ch2: 1 settings, 1035=absent 6250=other$/);
