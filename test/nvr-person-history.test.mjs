@@ -94,6 +94,7 @@ test("a recording stays unnamed unless every face in it is one named person", as
     ["an unmatched face", (rows) => (rows.record_crop_picture_info = [face({ person_id: -1 })])],
     ["two profiles with one id", (rows) => rows.person_basic_info.push({ person_id: 19, name: "Second" })],
     ["an unnamed profile", (rows) => (rows.person_basic_info[0].name = "stranger123")],
+    ["an unnamed profile with a time", (rows) => (rows.person_basic_info[0].name = "stranger_1700000000000")],
     ["a profile without a name", (rows) => delete rows.person_basic_info[0].name],
   ]) {
     const { names, rows } = setup();
