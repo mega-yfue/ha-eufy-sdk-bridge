@@ -696,8 +696,14 @@ The bridge does not infer views from camera models, lens names or station topolo
 A camera with several lenses attached to a T8N00 has one more entry, `"view": "all"`: every lens in one
 picture, which the NVR composes itself (an S4: 1920x2160, one lens above the other). Its source is
 `<sn>_view_all`, its paths use `?view=all`, and it has no `outputs`. No other camera advertises it. It is
-one live call, like a single lens. While one view of a camera is live, the SDK currently gives a second
-view of that camera the running picture (mega-yfue/eufy-sdk#960).
+one live call, like a single lens.
+
+Behind a station that streams over RTC, such as a T8N00, views of one camera (`all` included) can be live at the
+same time. Each is a live call of its own and counts toward what the station serves at once (a T8N00: four, three of
+them with audio). This needs an SDK with mega-yfue/eufy-sdk#1012 and its `sessionPerCamera`, which is on by default
+and which the bridge leaves on. An older SDK refuses the second view while the first is watched
+(mega-yfue/eufy-sdk#974), or gives it the running picture (mega-yfue/eufy-sdk#960). A standalone camera still serves
+one view at a time over RTC: another one is refused while the first is watched.
 
 Each view also carries `restreamAudio` (boolean). The device-level field is view 0's value. See
 [`restreamAudio`](#restreamaudio).
