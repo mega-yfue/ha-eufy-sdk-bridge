@@ -4,6 +4,7 @@
 // kicked off after `ready` so they don't hold up serving.
 import { spawn } from "node:child_process";
 import { writeGo2rtcConfig } from "../go2rtc-config.mjs";
+import { p2pNoticeSummary } from "./p2p-trace.mjs";
 import { createUndecodedPushTrace, notePushMessage, pushFieldSummary, pushObjectsShape } from "./push-trace.mjs";
 import { createArmingConfirm } from "./arming-confirm.mjs";
 import { RECORD_TRIGGER_PERSON } from "./config.mjs";
@@ -96,6 +97,10 @@ export function createBoot(ctx, spawnProcess = spawn) {
         const undecoded = createUndecodedPushTrace(dbg);
         eufy.on("pushRaw", (raw) => undecoded.onRaw(raw));
         eufy.on("push", () => undecoded.onPush());
+        eufy.on("p2p", (frame) => {
+          const notice = p2pNoticeSummary(frame, { all: cfg.debugP2p });
+          if (notice) dbg(notice);
+        });
       }
       eufy.on("pushRaw", () => notePushMessage(flags));
       eufy.on("push", (ev) => {
