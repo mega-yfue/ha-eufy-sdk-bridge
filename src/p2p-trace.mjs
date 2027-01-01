@@ -50,3 +50,26 @@ export function p2pNoticeSummary(frame, { all = false } = {}) {
   if (!alarm) return line;
   return `${line} ${frame.json ? `json=${maskedShape(frame.json)}` : `head=[${maskedHex(data)}]`}`;
 }
+
+/** `CMD_CAMERA_INFO`: the settings a station or camera answers with when the SDK reads them. */
+const SETTINGS_ANSWER = 1103;
+
+/** The settings a camera's power is read from: its switch, and the privacy mode used behind a HomeBase. */
+const POWER_PARAMS = [1035, 6250];
+
+/**
+ * One line for the settings a device answered with, else `undefined`: per channel, the number of settings and the
+ * camera power ones, `absent` where they are missing. No other setting is printed, since some hold names or passwords.
+ */
+export function settingsAnswerSummary(frame) {
+  if (frame?.commandId !== SETTINGS_ANSWER) return undefined;
+  const tables = frame.channelParams ?? (frame.params ? { [frame.channel]: frame.params } : undefined);
+  const line = `p2p settings answer: station=${frame.stationSn ?? "?"} channel=${frame.channel}`;
+  if (!tables) return `${line} none read, len=${frame.data?.length ?? 0}`;
+  const shown = (value) => (value === undefined ? "absent" : /^-?\d{1,3}$/.test(value) ? value : "other");
+  const channels = Object.entries(tables).map(
+    ([channel, params]) =>
+      `ch${channel}: ${Object.keys(params).length} settings, ${POWER_PARAMS.map((p) => `${p}=${shown(params[p])}`).join(" ")}`,
+  );
+  return `${line} ${channels.join("; ")}`;
+}
