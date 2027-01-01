@@ -100,8 +100,12 @@ export function createBoot(ctx, spawnProcess = spawn) {
         eufy.on("p2p", (frame) => {
           const notice = p2pNoticeSummary(frame, { all: cfg.debugP2p });
           if (notice) dbg(notice);
-          const settings = settingsAnswerSummary(frame);
-          if (settings) dbg(settings);
+          if (!settingsAnswerSummary(frame)) return;
+          // The held device list (client.mjs), so naming the cameras asks the cloud for nothing.
+          void eufy
+            .getDevices()
+            .catch(() => [])
+            .then((devices) => dbg(settingsAnswerSummary(frame, devices)));
         });
       }
       eufy.on("pushRaw", () => notePushMessage(flags));

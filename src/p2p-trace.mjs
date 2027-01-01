@@ -60,16 +60,22 @@ const POWER_PARAMS = [1035, 6250];
 /**
  * One line for the settings a device answered with, else `undefined`: per channel, the number of settings and the
  * camera power ones, `absent` where they are missing. No other setting is printed, since some hold names or passwords.
+ * A station answers for its cameras by channel only, so a channel that one of `devices` is on is shown with its model.
  */
-export function settingsAnswerSummary(frame) {
+export function settingsAnswerSummary(frame, devices = []) {
   if (frame?.commandId !== SETTINGS_ANSWER) return undefined;
   const tables = frame.channelParams ?? (frame.params ? { [frame.channel]: frame.params } : undefined);
   const line = `p2p settings answer: station=${frame.stationSn ?? "?"} channel=${frame.channel}`;
   if (!tables) return `${line} none read, len=${frame.data?.length ?? 0}`;
   const shown = (value) => (value === undefined ? "absent" : /^-?\d{1,3}$/.test(value) ? value : "other");
+  const model = (channel) => {
+    const on = devices.filter((d) => d.stationSn === frame.stationSn && d.raw?.device_channel === Number(channel));
+    const models = on.filter((d) => d.sn !== frame.stationSn).map((d) => d.sn.slice(0, 5));
+    return models.length ? ` (${models.join(", ")})` : "";
+  };
   const channels = Object.entries(tables).map(
     ([channel, params]) =>
-      `ch${channel}: ${Object.keys(params).length} settings, ${POWER_PARAMS.map((p) => `${p}=${shown(params[p])}`).join(" ")}`,
+      `ch${channel}${model(channel)}: ${Object.keys(params).length} settings, ${POWER_PARAMS.map((p) => `${p}=${shown(params[p])}`).join(" ")}`,
   );
   return `${line} ${channels.join("; ")}`;
 }
