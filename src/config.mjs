@@ -16,6 +16,19 @@ const list = (v) =>
     .split(/[\s,]+/)
     .filter(Boolean);
 
+/**
+ * A warning when the bundled go2rtc can't fetch video from this bridge, else undefined: BRIDGE_HOST names one address,
+ * while go2rtc asks for it on loopback (BRIDGE_SELF_HOST's default), which that bind refuses.
+ */
+export function selfHostWarning({ host, selfHost, go2rtcEnable }) {
+  const loopback = (h) => h === "localhost" || h.startsWith("127.");
+  if (!go2rtcEnable || !loopback(selfHost) || loopback(host) || host === "0.0.0.0" || host === "::") return undefined;
+  return (
+    `BRIDGE_HOST is ${host}, so the bridge doesn't answer on ${selfHost}, where go2rtc fetches the video: ` +
+    "live view will fail with 'Connection refused'. Set BRIDGE_HOST to 0.0.0.0"
+  );
+}
+
 /** The SDK event names broadcast to every connected WS client. */
 export const FORWARDED_EVENTS = [
   "propertyChanged",
