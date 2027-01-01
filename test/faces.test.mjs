@@ -7,7 +7,8 @@ test("rosterEntry: a named person is familiar, a stranger<n> placeholder is not"
     5,
     { name: "Alice", familiar: true },
   ]);
-  assert.deepEqual(rosterEntry({ person_id: 7, name: "stranger12" }), [7, { name: "stranger12", familiar: false }]);
+  for (const name of ["stranger12", "stranger_1700000000000"])
+    assert.deepEqual(rosterEntry({ person_id: 7, name }), [7, { name, familiar: false }]);
   assert.deepEqual(rosterEntry({ person_id: "9", name: "Bob" }), [9, { name: "Bob", familiar: true }]);
 });
 

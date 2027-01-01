@@ -6,13 +6,13 @@
 
 /**
  * One `person_basic_info` row as a roster entry: `[person_id, { name, familiar }]`, or `undefined` for a row
- * without a usable id or name. `stranger<n>` is the station's own placeholder for an unnamed face.
+ * without a usable id or name. `stranger<n>` or `stranger_<n>` is the station's own placeholder for an unnamed face.
  */
 export function rosterEntry(row) {
   const id = Number(row?.person_id);
   const name = row?.name;
   if (!Number.isFinite(id) || typeof name !== "string") return undefined;
-  return [id, { name, familiar: !/^stranger\d+$/.test(name) }];
+  return [id, { name, familiar: !/^stranger_?\d+$/.test(name) }];
 }
 
 /** The first complete brace-balanced JSON object in a string (the P2P DB reply has trailing padding). */

@@ -36,7 +36,7 @@ function nameOf(faces, people, sn) {
   if (ids.size !== 1 || !id) return undefined;
   const matches = people.filter((p) => idOf(p.person_id) === id);
   const name = matches.length === 1 && String(matches[0].name ?? "").trim();
-  return name && !/^(stranger\d*|unknown)$/i.test(name) ? name : undefined; // `stranger<n>`: a face nobody named
+  return name && !/^(stranger_?\d*|unknown)$/i.test(name) ? name : undefined; // `stranger<n>`, `stranger_<n>`: a face nobody named
 }
 
 /** A station's person recordings by camera serial, from the rows of its three tables. */
