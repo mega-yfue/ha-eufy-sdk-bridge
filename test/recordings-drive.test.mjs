@@ -515,3 +515,52 @@ test("earlier day: a recording listed on internal storage is not guessed on the 
   assert.equal(calls.download.length, 1);
   assert.equal(calls.download[0].storagePath, undefined);
 });
+
+test("earlier day: a recording of a day not listed yet is found through that day's list, read once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const history = [];
+  const { handler, calls } = earlierDay({
+    history: (...args) => {
+      history.push(args);
+      return [
+        camRow("CAM1", "20260102120000", "hdd_data0", "Camera01"),
+        camRow("CAM1", "20260102140000", "hdd_data0", "Camera01"),
+      ];
+    },
+    download: (sn, opts) => {
+      if (!opts.storagePath) throw noData();
+      return { video: Buffer.from("x"), frames: 300 };
+    },
+  });
+  assert.equal((await get(handler, "/recording/CAM1/20260102120000.mp4")).code, 200);
+  assert.equal((await get(handler, "/recording/CAM1/20260102140000.mp4")).code, 200);
+  assert.equal((await get(handler, "/recording/CAM1/20260102150000.mp4")).code, 404); // on no list
+  assert.equal(history.length, 1);
+  assert.deepEqual(
+    calls.download.map((c) => c.storagePath),
+    [
+      undefined,
+      onVolume("hdd_data0", "20260102120000", "Camera01"),
+      onVolume("hdd_data0", "20260102140000", "Camera01"),
+      undefined,
+    ],
+  );
+});
+
+test("earlier day: a clip the station doesn't hold answers 404 when its day can't be listed, and today's is not looked up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  let reads = 0;
+  const { handler } = earlierDay({
+    history: () => {
+      reads++;
+      throw new Error("busy");
+    },
+    download: () => {
+      throw noData();
+    },
+  });
+  assert.equal((await get(handler, "/recording/CAM1/20260102120000.mp4")).code, 404);
+  assert.equal(reads, 1);
+  assert.equal((await get(handler, "/recording/CAM1/20260103130000.mp4")).code, 404); // today in the station's zone
+  assert.equal(reads, 1);
+});
