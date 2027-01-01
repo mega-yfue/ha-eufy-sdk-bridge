@@ -30,7 +30,8 @@ const things = {
       availableConditions: [],
     },
   },
-  actions: {},
+  // Names the doorbell as one that keeps its responses itself, read over P2P.
+  actions: { play_quickresponse_p2p: { identifier: "play_quickresponse_p2p", inputData: [], outputData: [] } },
   events: {},
 };
 
