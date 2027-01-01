@@ -358,6 +358,25 @@ export function createRecordings(ctx) {
     }
   }
 
+  /**
+   * The drive path of an earlier day's recording that no list read so far names, from its day's list (a clip's name
+   * starts with its date), or undefined. A bridge restart forgets the days listed before it.
+   */
+  async function drivePathFromDay(stationSn, sn, name) {
+    if (!String(stationSn).startsWith("T8030") || typeof eufy.readStationHistory !== "function") return undefined;
+    const key = `${sn}/${name}`;
+    const snap = snapshots.get(stationSn);
+    const day = `${name.slice(0, 4)}-${name.slice(4, 6)}-${name.slice(6, 8)}`;
+    const today = todayIn(snap?.zone);
+    if (snap?.paths.has(key) || dayPaths.get(stationSn)?.has(key) || !isDay(day) || day >= today) return undefined;
+    try {
+      await dayRecordings(stationSn, day, today !== undefined);
+    } catch (e) {
+      log(`/recording ${sn} ${name}: listing ${day} to find it failed: ${e?.message ?? e}`);
+    }
+    return dayPaths.get(stationSn)?.get(key) ?? undefined;
+  }
+
   /** One recording of `sn` as `{ mp4 }`, or `{ status, error, reason? }`. */
   async function recordingMp4(sn, name, { cipherId = 0 } = {}) {
     if (!STAMP.test(name)) return { status: 400, error: "a recording name is its yyyyMMddHHmmss stamp" };
@@ -365,15 +384,21 @@ export function createRecordings(ctx) {
     if (!found.cam) return found;
     let snap;
     let older;
+    let stationSn;
     try {
-      const stationSn = await stationOf(sn, found.device);
+      stationSn = await stationOf(sn, found.device);
       if (stationSn) snap = await snapshotFor(stationSn);
       if (String(stationSn).startsWith("T8030")) older = dayPaths.get(stationSn);
     } catch (e) {
       log(`/recording ${sn} ${name}: finding its station failed: ${e?.message ?? e}`);
     }
     try {
-      const clip = await downloadAt(found.cam, snap, older, sn, name, cipherId);
+      const clip = await downloadAt(found.cam, snap, older, sn, name, cipherId).catch(async (e) => {
+        const storagePath = heldNothing(e) ? await drivePathFromDay(stationSn, sn, name) : undefined;
+        if (!storagePath) throw e;
+        log(`/recording ${sn} ${name}: its day's list names ${storagePath}, asking there`);
+        return found.cam.downloadRecording({ recording: name, cipherId, storagePath });
+      });
       const file = path.join(ctx.eventImageDir, `recording-${sn}-${name}-${randomUUID()}.mp4`); // one per request
       const mp4 = await muxToBuffer(clip, file);
       log(
