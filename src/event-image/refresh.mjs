@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { storedThumbnailSeenAt } from "../stored-thumbnail.mjs";
-import { sleep } from "./shared.mjs";
+import { fromFormerStation, sleep } from "./shared.mjs";
 
 // How long after a detection to wait before pulling the fresh cover: the HomeBase needs a moment to
 // finish writing the new event's crop before `history_record_info` reports it. Also debounces a burst
@@ -54,7 +54,7 @@ export function createRefresh(ctx, shared) {
     storedThumbSeen,
     withDbLock,
     stationSessions,
-    ownStationFirst,
+    stationsToRead,
     awaitSessions,
     accountIdOf,
     p2pDidOf,
@@ -85,6 +85,10 @@ export function createRefresh(ctx, shared) {
           if (!covers.size) continue;
 
           for (const [dsn, { path: filePath }] of covers) {
+            if (fromFormerStation(dsn, devs.find((d) => d.sn === dsn)?.stationSn, stationSn)) {
+              ctx.eventLog?.(`warm: ${dsn} — cover on ${stationSn} not taken: the device is its own station now`);
+              continue;
+            }
             const data = await fetchImage(session, filePath, accountId, p2pDidOf(devs, stationSn));
             if (data) noteFetched(covers.get(dsn).rec, filePath);
             else ctx.eventLog?.(`warm: ${dsn} — cover fetch returned no image (crop=${filePath.split("/").pop()})`);
@@ -118,7 +122,7 @@ export function createRefresh(ctx, shared) {
         const devs = await eufy.getDevices();
         const accountId = await accountIdOf(devs);
         const ownStation = devs.find((d) => d.sn === sn)?.stationSn;
-        for (const [stationSn, session] of ownStationFirst(sessions, ownStation)) {
+        for (const [stationSn, session] of stationsToRead(sessions, sn, ownStation)) {
           if (!session.isConnected) continue;
           const { covers, recordCount, seen, answered, notTaken } = await queryStationCovers(
             session,

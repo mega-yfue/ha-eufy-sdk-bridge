@@ -54,7 +54,7 @@ function setup(stations, devices) {
       connectStation: async () => {},
     },
   });
-  return { warm, log };
+  return { warm, log, dir };
 }
 
 /** Run `fn` under mocked timers, ticking them until it settles (a silent read polls for ~14 s). */
@@ -151,4 +151,28 @@ test("a silent read names the station it was sent to", async () => {
     log.some((l) => l.startsWith("history query: no records parsed (raw 0B received") && l.endsWith(" from FLOOD")),
     log.join("\n"),
   );
+});
+
+test("a standalone camera is not given the cover a former HomeBase still holds", async () => {
+  const flood = fakeStation(() => undefined);
+  const hb3 = fakeStation(() => [record("FLOOD", "HB3", 1)]);
+  const { warm, dir } = setup({ HB3: hb3, FLOOD: flood }, DEVICES);
+
+  const { result } = await run(() => warm.refreshLastEventImageFor("FLOOD"));
+
+  assert.equal(result, false);
+  assert.ok(flood.reads > 0, "its own station is still asked");
+  assert.equal(hb3.reads, 0);
+  assert.ok(!fs.existsSync(path.join(dir, "last-event-FLOOD.jpg")));
+});
+
+test("the boot warm-up skips a standalone camera's cover on a former HomeBase and keeps the others", async () => {
+  const hb3 = fakeStation(() => [record("FLOOD", "HB3", 1), record("CAM1", "HB3", 2)]);
+  const { warm, dir, log } = setup({ HB3: hb3 }, DEVICES);
+
+  await run(() => warm.warmLastEventImages());
+
+  assert.ok(!fs.existsSync(path.join(dir, "last-event-FLOOD.jpg")));
+  assert.ok(fs.existsSync(path.join(dir, "last-event-CAM1.jpg")));
+  assert.ok(log.includes("warm: FLOOD — cover on HB3 not taken: the device is its own station now"));
 });

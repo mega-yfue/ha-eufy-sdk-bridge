@@ -20,6 +20,14 @@ export function createDbLock() {
   return withDbLock;
 }
 
+/**
+ * Whether what `stationSn` holds for device `sn` dates from before the device left it. A device that is its own
+ * station (standalone) records nowhere else, so a HomeBase that still lists it has only its old events.
+ */
+export function fromFormerStation(sn, ownStation, stationSn) {
+  return ownStation === sn && stationSn !== sn;
+}
+
 /** The session/account helpers the DB reads use, bound to `eufy`. */
 export function createSessionHelpers(eufy) {
   /** The admin/account id the P2P DB queries key off — from a shared device's member record, else the login. */
@@ -41,9 +49,10 @@ export function createSessionHelpers(eufy) {
    * `sessions` as `[stationSn, session]` pairs with the device's own station first (the HomeBase it hangs off,
    * or the device itself when it is its own station), then the rest in their usual order. A station that
    * never answers the history read costs a full ~14 s wait, so asking the right one first matters.
+   * A device that is its own station (`sn`) gets that one only: see {@link fromFormerStation}.
    */
-  function ownStationFirst(sessions, ownStation) {
-    const pairs = [...sessions];
+  function stationsToRead(sessions, sn, ownStation) {
+    const pairs = [...sessions].filter(([stationSn]) => !fromFormerStation(sn, ownStation, stationSn));
     if (!ownStation || !sessions.has(ownStation)) return pairs;
     return [[ownStation, sessions.get(ownStation)], ...pairs.filter(([stationSn]) => stationSn !== ownStation)];
   }
@@ -64,5 +73,5 @@ export function createSessionHelpers(eufy) {
     return d?.p2pDid ?? d?.raw?.p2p_did;
   }
 
-  return { accountIdOf, stationSessions, ownStationFirst, awaitSessions, p2pDidOf };
+  return { accountIdOf, stationSessions, stationsToRead, awaitSessions, p2pDidOf };
 }
