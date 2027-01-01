@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadConfig } from "../src/config.mjs";
+import { loadConfig, selfHostWarning } from "../src/config.mjs";
 import { prewarmEventsFor, PREWARM_EVENTS } from "../src/client.mjs";
 
 const base = { EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw" };
@@ -124,4 +124,12 @@ test("EUFY_VAULT_PASSWORD is read when set and absent otherwise", () => {
   assert.equal(loadConfig(base).cfg.vaultPassword, undefined);
   assert.equal(loadConfig({ ...base, EUFY_VAULT_PASSWORD: "" }).cfg.vaultPassword, undefined);
   assert.equal(loadConfig({ ...base, EUFY_VAULT_PASSWORD: "123456" }).cfg.vaultPassword, "123456");
+});
+
+test("a bind to one address that go2rtc can't reach on loopback is warned about", () => {
+  const warn = (over) => selfHostWarning({ host: "0.0.0.0", selfHost: "127.0.0.1", go2rtcEnable: true, ...over });
+  assert.match(warn({ host: "192.0.2.10" }), /BRIDGE_HOST is 192\.0\.2\.10.*Set BRIDGE_HOST to 0\.0\.0\.0/);
+  for (const host of ["0.0.0.0", "::", "127.0.0.1", "localhost"]) assert.equal(warn({ host }), undefined, host);
+  assert.equal(warn({ host: "192.0.2.10", selfHost: "192.0.2.10" }), undefined, "go2rtc asks on the bound address");
+  assert.equal(warn({ host: "192.0.2.10", go2rtcEnable: false }), undefined, "no bundled go2rtc");
 });
