@@ -22,3 +22,92 @@ export function pushFieldSummary(ev) {
     ` sn=${ev?.deviceSn ?? "?"} fields=[${fields.join(",")}]${extra}`
   );
 }
+
+/**
+ * One line describing a push message the SDK could not map to any event, so it never became a `push`: its FCM
+ * category, the envelope's `type` when it is a short number, and the field names of the envelope and of its parsed
+ * `payload`. Values are left out, as in {@link pushFieldSummary}.
+ */
+export function undecodedPushSummary(raw) {
+  const envelope = raw?.payload ?? {};
+  const inner = envelope.payload && typeof envelope.payload === "object" ? envelope.payload : {};
+  const type = /^\d{1,6}$/.test(String(envelope.type ?? "")) ? ` type=${envelope.type}` : "";
+  return (
+    `push undecoded: category=${raw?.category ?? "?"}${type}` +
+    ` fields=[${Object.keys(envelope).sort().join(",")}] payload=[${Object.keys(inner).sort().join(",")}]`
+  );
+}
+
+/**
+ * Trace the push messages that reach the bridge but decode to no event. The SDK emits `pushRaw` for every message
+ * and, in the same call, `push` for one it could map; a raw message with no `push` before the microtask queue runs
+ * was not mapped.
+ */
+export function createUndecodedPushTrace(log) {
+  let pending;
+  return {
+    onRaw(raw) {
+      pending = raw;
+      queueMicrotask(() => {
+        if (pending !== raw) return;
+        pending = undefined;
+        log(undecodedPushSummary(raw));
+      });
+    },
+    onPush() {
+      pending = undefined;
+    },
+  };
+}
+
+/**
+ * The structure of a value with every leaf masked: a string becomes `"<str N>"` (its length), a number `<num>`, a
+ * boolean `<bool>`, null `null`; objects keep their key names, arrays their order. A string holding JSON is parsed
+ * first and marked `json:`. Deep or long values are cut. Names, ids and URLs never appear.
+ */
+export function maskedShape(value, depth = 0) {
+  if (depth > 4) return "…";
+  if (value === null || value === undefined) return String(value);
+  if (typeof value === "number") return "<num>";
+  if (typeof value === "boolean") return "<bool>";
+  if (typeof value === "string") {
+    const t = value.trim();
+    if (/^[[{]/.test(t)) {
+      try {
+        return `json:${maskedShape(JSON.parse(t), depth + 1)}`;
+      } catch {
+        /* not JSON: masked as a string below */
+      }
+    }
+    return `"<str ${value.length}>"`;
+  }
+  if (Array.isArray(value)) {
+    const items = value.slice(0, 8).map((v) => maskedShape(v, depth + 1));
+    return `[${items.join(",")}${value.length > 8 ? `,…+${value.length - 8}` : ""}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.keys(value)
+      .sort()
+      .slice(0, 24)
+      .map((k) => `"${k}":${maskedShape(value[k], depth + 1)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return `<${typeof value}>`;
+}
+
+/**
+ * A second line for a push that carries `objects` (the people a recognition push names): that field's masked
+ * structure, so its layout can be read from a log without anyone sharing who was recognised. `undefined` when the
+ * push has no `objects`.
+ */
+export function pushObjectsShape(ev) {
+  const payload = ev?.payload ?? {};
+  if (!("objects" in payload)) return undefined;
+  return `push objects shape: eventType=${ev?.eventType ?? "?"} sn=${ev?.deviceSn ?? "?"} objects=${maskedShape(payload.objects)}`;
+}
+
+/** Count one push data message (the SDK's `pushRaw`, decoded or not) on the bridge's flags, with its time. */
+export function notePushMessage(flags, now = Date.now()) {
+  flags.pushMessages = (flags.pushMessages ?? 0) + 1;
+  flags.lastPushAt = now;
+}

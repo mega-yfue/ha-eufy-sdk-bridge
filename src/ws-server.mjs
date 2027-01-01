@@ -6,15 +6,24 @@ import { WebSocketServer } from "ws";
 import { listLightEffects } from "@mega-yfue/eufy-sdk";
 import { SOLIX_CONTROLS, SOLIX_DISABLED } from "./solix.mjs";
 import { redactSecrets } from "./redact.mjs";
-import { cameraViews, cameraView, validView } from "./camera-views.mjs";
+import { cameraViews, cameraView, validView, viewOutputs } from "./camera-views.mjs";
 import { takeScreenshot } from "./screenshot.mjs";
 import { createSirenActions } from "./siren-action.mjs";
+import { watchUnansweredActuation } from "./command-ack.mjs";
+
+// How long the device lookup before a treat toss may take. The SDK sends a toss within 10 s of being asked or
+// not at all, and a host gives up on a `device.action` after its own wait (15 s in the Home Assistant
+// integration): a toss that reached the SDK after a slow lookup could otherwise land after the host reported
+// failure, and a press made again on that report would be a second treat. Overridable as
+// `ctx.tossLookupBudgetMs` (tests).
+const TOSS_LOOKUP_BUDGET_MS = 3_000;
 
 // Commands that require an authenticated eufy session — gated in one place before dispatch. (auth.* and
 // solix.* run before this gate, so a client can drive 2FA/captcha and Solix while eufy is still pending.)
 const AUTHED_COMMANDS = new Set([
   "devices.list",
   "device.state",
+  "device.personHistory",
   "device.properties",
   "device.set",
   "device.action",
@@ -187,6 +196,8 @@ export function createWsServer(ctx, httpServer) {
           return reply({ devices: await ctx.deviceList() });
         case "device.state":
           return reply({ device: await ctx.describeDevice(msg.sn) });
+        case "device.personHistory":
+          return reply({ records: await ctx.personHistory(msg.sn) });
         case "device.properties": {
           const dev = await eufy.getDevice(msg.sn);
           return reply({
@@ -225,10 +236,13 @@ export function createWsServer(ctx, httpServer) {
           // methods are reachable — the same controls the SDK intends a caller to invoke.
           const action = String(msg.action ?? "");
           const args = Array.isArray(msg.args) ? msg.args : [];
+          const received = Date.now();
           const dev = await eufy.getDevice(msg.sn);
           // Capability surfaces that expose actions. Add more accessors here as needed.
           const ptz = dev.ptz?.();
           const siren = dev.siren?.();
+          const doorbell = dev.doorbell?.();
+          const treat = dev.treat?.();
           const surfaces = [
             dev.smartLight?.(),
             dev.camera?.(),
@@ -241,6 +255,13 @@ export function createWsServer(ctx, httpServer) {
             // written elsewhere, on this action).
             dev.vacuumClean?.(),
             dev.locate?.(),
+            // Doorbell: `quickResponses()` lists the stored quick responses, `playQuickResponse(voiceId)` plays one.
+            doorbell,
+            // Dog camera: `toss(distance)` tosses one treat, sent once and never retried.
+            treat,
+            // Camera light: `setAutoSpotlight(on, {brightness, time})` sets the motion-activated light, a write-only
+            // composite no property carries. Last, so its `on`/`off` never stand in for another capability's.
+            dev.light?.(),
           ].filter(Boolean);
           // A dotted action walks a sub-API namespace: `preset.goto` is `ptz().preset().goto(id)`.
           // Every segment before the leaf ANSWERS — it hands back the namespace without acting — so it
@@ -252,27 +273,43 @@ export function createWsServer(ctx, httpServer) {
           // connected and has the camera awake. The control client keeps a session of its own, and on a
           // battery camera over 4G that one has usually dropped (idle) or the camera slept: reconnecting
           // takes ~30 s, past the caller's reply timeout, so the camera seemed not to turn at all.
+          // A doorbell action goes the same way: `playQuickResponse` attaches to the client's live pull (the
+          // doorbell plays only while live), and on the stream's client that is the pull already running, where
+          // the control client would open a second live stream to a doorbell that is already streaming.
           let via = "";
-          if (target && target === ptz) {
-            const livePtz = (await liveDeviceFor(msg.sn))?.ptz?.();
-            if (typeof livePtz?.[path[0] ?? leaf] === "function") {
-              target = livePtz;
+          const liveAccessor = target && target === ptz ? "ptz" : target && target === doorbell ? "doorbell" : null;
+          if (liveAccessor) {
+            const liveSurface = (await liveDeviceFor(msg.sn))?.[liveAccessor]?.();
+            if (typeof liveSurface?.[path[0] ?? leaf] === "function") {
+              target = liveSurface;
               via = " via the live stream's session";
             }
           }
           for (const seg of path) target = typeof target?.[seg] === "function" ? target[seg]() : undefined;
           if (typeof target?.[leaf] !== "function") return fail(`no action '${action}' on ${msg.sn}`);
+          const lookupMs = Date.now() - received;
+          if (target === treat && leaf === "toss" && lookupMs > (ctx.tossLookupBudgetMs ?? TOSS_LOOKUP_BUDGET_MS)) {
+            console.error(`[bridge] device.action toss NOT SENT sn=${msg.sn}: the device lookup took ${lookupMs}ms`);
+            return fail(`toss not sent: looking up ${msg.sn} took ${lookupMs} ms`);
+          }
           const t0 = Date.now();
           dbg(`device.action → ${action} sn=${msg.sn} args=${JSON.stringify(args)}${via}`);
+          const actuation = watchUnansweredActuation(eufy, msg.sn);
           try {
             // The siren's `trigger`/`stop` keep the SDK 0.6.0 form on 0.7.0 too (siren-action.mjs).
             const result =
               target === siren && path.length === 0
                 ? await sirenActions.invoke(msg.sn, siren, dev.describe?.(), leaf, args)
                 : await target[leaf](...args);
+            if (actuation.stop()) {
+              throw new Error(
+                `${action}: ${msg.sn} did not answer the command, so whether it moved is unknown (its state report will say)`,
+              );
+            }
             dbg(`device.action OK ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}`);
             return reply({ result: result ?? null });
           } catch (e) {
+            actuation.stop();
             console.error(
               `[bridge] device.action FAILED ${action} sn=${msg.sn} (${Date.now() - t0}ms)${via}: ${e?.name ?? "Error"}: ${e?.message ?? e}`,
             );
@@ -328,11 +365,12 @@ export function createWsServer(ctx, httpServer) {
           const outputResolution = msg.outputResolution;
           if (outputResolution !== undefined && outputResolution !== "1080p")
             throw new RangeError("unsupported output resolution");
-          if (!validView(view)) throw new RangeError("view must be a non-negative safe integer");
+          if (!validView(view)) throw new RangeError('view must be a non-negative safe integer or "all"');
           if (msg.view !== undefined || outputResolution !== undefined) {
-            const camera = (await eufy.getDevice(msg.sn)).camera?.();
-            if (!camera || !cameraViews(camera).includes(view)) throw new RangeError("unsupported camera view");
-            if (outputResolution && !camera.outputResolutions?.().includes(outputResolution))
+            const device = await eufy.getDevice(msg.sn);
+            const camera = device.camera?.();
+            if (!camera || !cameraViews(device).includes(view)) throw new RangeError("unsupported camera view");
+            if (outputResolution && !viewOutputs(view, camera).includes(outputResolution))
               throw new RangeError("unsupported output resolution");
           }
           const source = cameraView(msg.sn, view, outputResolution);

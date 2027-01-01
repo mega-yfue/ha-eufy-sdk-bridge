@@ -482,3 +482,85 @@ test("archive: a queue file's drive path for another recording is dropped", asyn
   clearInterval(ctx.state.timers.recordings);
   assert.deepEqual(Object.keys(calls.download[0]).sort(), ["cipherId", "recording", "sn"]);
 });
+
+/** CAM1 has no recording today; CAM2 has one on the drive. The day before, CAM1 has one on each storage. */
+const earlierDay = (over = {}) =>
+  setup({
+    stationSn: HB3,
+    rows: [driveRow("CAM2", "20260103120000")],
+    history: () => [camRow("CAM1", "20260102120000", "hdd_data0", "Camera01"), row("CAM1", "20260102130000")],
+    ...over,
+  });
+
+test("earlier day: a listed recording is asked for where its row names it, with no row of its camera today", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const { handler, calls } = earlierDay();
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  await get(handler, "/recording/CAM1/20260102120000.mp4");
+  t.mock.timers.tick(45 * MIN); // the day's list is no longer served again
+  await get(handler, "/recordings/CAM2?day=2026-01-01");
+  await get(handler, "/recording/CAM1/20260102120000.mp4");
+  const onDrive = onVolume("hdd_data0", "20260102120000", "Camera01");
+  assert.deepEqual(
+    calls.download.map((c) => c.storagePath),
+    [onDrive, onDrive],
+  );
+});
+
+test("earlier day: a recording listed on internal storage is not guessed on the drive", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const { handler, calls } = earlierDay({ rows: [driveRow("CAM1", "20260103120000")] });
+  await get(handler, "/recordings/CAM1?day=2026-01-02");
+  await get(handler, "/recording/CAM1/20260102130000.mp4");
+  assert.equal(calls.download.length, 1);
+  assert.equal(calls.download[0].storagePath, undefined);
+});
+
+test("earlier day: a recording of a day not listed yet is found through that day's list, read once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  const history = [];
+  const { handler, calls } = earlierDay({
+    history: (...args) => {
+      history.push(args);
+      return [
+        camRow("CAM1", "20260102120000", "hdd_data0", "Camera01"),
+        camRow("CAM1", "20260102140000", "hdd_data0", "Camera01"),
+      ];
+    },
+    download: (sn, opts) => {
+      if (!opts.storagePath) throw noData();
+      return { video: Buffer.from("x"), frames: 300 };
+    },
+  });
+  assert.equal((await get(handler, "/recording/CAM1/20260102120000.mp4")).code, 200);
+  assert.equal((await get(handler, "/recording/CAM1/20260102140000.mp4")).code, 200);
+  assert.equal((await get(handler, "/recording/CAM1/20260102150000.mp4")).code, 404); // on no list
+  assert.equal(history.length, 1);
+  assert.deepEqual(
+    calls.download.map((c) => c.storagePath),
+    [
+      undefined,
+      onVolume("hdd_data0", "20260102120000", "Camera01"),
+      onVolume("hdd_data0", "20260102140000", "Camera01"),
+      undefined,
+    ],
+  );
+});
+
+test("earlier day: a clip the station doesn't hold answers 404 when its day can't be listed, and today's is not looked up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-04T05:30:00Z") });
+  let reads = 0;
+  const { handler } = earlierDay({
+    history: () => {
+      reads++;
+      throw new Error("busy");
+    },
+    download: () => {
+      throw noData();
+    },
+  });
+  assert.equal((await get(handler, "/recording/CAM1/20260102120000.mp4")).code, 404);
+  assert.equal(reads, 1);
+  assert.equal((await get(handler, "/recording/CAM1/20260103130000.mp4")).code, 404); // today in the station's zone
+  assert.equal(reads, 1);
+});

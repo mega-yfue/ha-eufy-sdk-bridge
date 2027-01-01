@@ -59,6 +59,7 @@ export function createRefresh(ctx, shared) {
     accountIdOf,
     p2pDidOf,
     queryStationCovers,
+    newestKnownRecord,
     noteFetched,
     fetchImage,
     persistIfChanged,
@@ -104,8 +105,11 @@ export function createRefresh(ctx, shared) {
    * push-thumbnail cache (`camera.snapshotStored()`) stays empty because such accounts' pushes carry no
    * cloud `pic_url`, so /event-image would otherwise serve the boot-warmed image forever. Returns true when
    * the bytes changed (so the caller can nudge HA to re-fetch). Serialised against every other DB read.
+   *
+   * With `newerThan` (a recordTime(), > 0), a cover whose record has a recordTime() at or below it is not
+   * fetched and not persisted. A record with no recordTime() (0, e.g. a latest-info entry) is not gated.
    */
-  function refreshLastEventImageFor(sn) {
+  function refreshLastEventImageFor(sn, { newerThan = 0 } = {}) {
     return withDbLock(async () => {
       if (!sn) return false;
       try {
@@ -151,6 +155,13 @@ export function createRefresh(ctx, shared) {
           }
           const filePath = entry.path;
           const crop = filePath.split("/").pop();
+          if (newerThan > 0 && entry.ts > 0 && entry.ts <= newerThan) {
+            ctx.eventLog?.(
+              `local refresh: ${sn} — newest cover is from record ts=${entry.ts}, not newer than ts=${newerThan} ` +
+                `known when the detection arrived; not taken [crop=${crop} of ${recordCount} recs]`,
+            );
+            return false;
+          }
           const data = await fetchImage(session, filePath, accountId, p2pDidOf(devs, stationSn));
           if (!data) {
             ctx.eventLog?.(`local refresh: ${sn} — cover fetch returned no image (crop=${crop})`);
@@ -256,14 +267,22 @@ export function createRefresh(ctx, shared) {
   // In-flight guard per device for the local-cover retry: a burst of pushes (auto-track fires many)
   // collapses to the one loop already running for that device.
   const pendingRefresh = new Set(); // sn
-  function onDetectionRefresh(sn) {
+  /**
+   * With `localCover: false` (EUFY_LOCAL_EVENT_REFRESH=0) only the pushed thumbnail is followed; the HomeBase
+   * history is not read.
+   */
+  function onDetectionRefresh(sn, { localCover = true } = {}) {
     if (!sn) return;
     // Pushed cloud thumbnail: followed on EVERY detection, outside the guard. Each detection carries its
     // own thumbnail, and the local-cover loop below can run for minutes, so a guarded follow would leave
     // every detection inside that window showing the one before it. Nudge if it lands.
     void refreshStoredSnapshotFor(sn, { waitForNew: true }).then((changed) => nudge(sn, changed));
-    if (pendingRefresh.has(sn)) return;
+    if (!localCover || pendingRefresh.has(sn)) return;
     pendingRefresh.add(sn);
+    // The newest record already read for this device belongs to an earlier event: the HomeBase writes this
+    // detection's record seconds after the push. Only a cover from a newer record is taken (bridge #155).
+    // 0 when no record has been read for the device yet, and then no cover is gated.
+    const knownBefore = newestKnownRecord(sn);
     // On-HomeBase local cover (local-storage cams): RETRY across the escalating schedule until a fresh
     // image lands — the HomeBase writes the new crop a few seconds after the push, so a single early
     // query is exactly what leaves "Last event" one image behind. Stop at the first genuine change.
@@ -277,7 +296,7 @@ export function createRefresh(ctx, shared) {
           const delay = i < LOCAL_REFRESH_SCHEDULE.length ? LOCAL_REFRESH_SCHEDULE[i] : LOCAL_REFRESH_TAIL_MS;
           await sleep(delay);
           elapsed += delay;
-          if (await refreshLastEventImageFor(sn)) {
+          if (await refreshLastEventImageFor(sn, { newerThan: knownBefore })) {
             nudge(sn, true);
             return;
           }

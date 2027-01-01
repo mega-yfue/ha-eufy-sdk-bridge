@@ -1,6 +1,7 @@
 import { unobservableMembers } from "@mega-yfue/eufy-sdk";
 import { onBatteryPower } from "./power.mjs";
 import { cameraViews, cameraViewOutputs } from "./camera-views.mjs";
+import { offersPersonHistory } from "./nvr-person-history.mjs";
 import { restreamAudioForView } from "./restream-audio.mjs";
 // The host-facing view of a device: identity + capabilities + live property values + a stream path for
 // cameras. This is the shape the WS `devices.list` / `device.state` / `device.properties` commands and
@@ -31,6 +32,12 @@ function activityWindowMs(eufy, m) {
   return undefined;
 }
 
+/** The conversion a TRANSCODE_H264 camera gets: its scaled width (`null` keeps the camera's size) and bitrate cap. */
+const transcodeSettings = (cfg) => ({
+  width: cfg.transcodeWidth ?? null,
+  maxrateKbps: cfg.transcodeMaxrateKbps ?? 1500,
+});
+
 export function createDeviceView(ctx) {
   const { eufy } = ctx;
   // Which members of a bound capability are settable but never reported; injectable so a test can state it.
@@ -54,13 +61,14 @@ export function createDeviceView(ctx) {
     // update a host already polls. False until both primers can answer DESCRIBE at once.
     const views = isCamera
       ? await Promise.all(
-          cameraViews(dev.camera?.()).map(async (view) => ({
+          cameraViews(dev).map(async (view) => ({
             ...cameraViewOutputs(m.sn, view, dev.camera?.()),
             lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
             restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view, m.model),
           })),
         )
       : undefined;
+    const actions = availableActions(m);
     const primary = views?.find((view) => view.view === 0);
     return {
       sn: m.sn,
@@ -69,11 +77,14 @@ export function createDeviceView(ctx) {
       modelName: m.modelName, // product display name (e.g. "Indoor Cam Pan & Tilt")
       codec: m.codec,
       capabilities: m.capabilities,
+      actions,
       state: propertyState(dev), // live property values ({ battery: 74, motion: false, … })
       ...decodedReadings(dev, m),
       ...liveness(m.sn, station.stationSn, activityWindowMs(eufy, m)), // availability facts a host turns into an online/offline verdict
       ...station, // the station it hangs off: its own serial when standalone
       stream: isCamera ? `/stream/${m.sn}` : undefined,
+      // `device.personHistory` answers for this camera; left out where it does not
+      personHistory: (isCamera && (await offersPersonHistory(ctx, m.sn, station.stationSn))) || undefined,
       lastScreen: isCamera ? `/last-screen/${m.sn}` : undefined, // also tells a host this bridge has screen.take
       // Same answer as view 0. A summary whose inventory omits the primary optic still
       // reports that optic: it is the feed the device-level `stream` names.
@@ -81,14 +92,18 @@ export function createDeviceView(ctx) {
         ? (primary?.restreamAudio ?? (await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, 0, m.model)))
         : undefined,
       views,
+      // Listed in TRANSCODE_H264: the restream converts this camera to H.264, and a host that reads the raw `/stream`
+      // feed (H.265 on many cameras, which most desktop browsers cannot decode) can convert it the same way.
+      transcodeH264: isCamera && ctx.cfg?.transcodeH264?.includes(m.sn) ? transcodeSettings(ctx.cfg) : undefined,
       streaming: isCamera ? streaming.has(m.sn) : undefined, // live P2P feed active right now?
       // "battery" | "wired", decided the way the SDK decides it (power.mjs): the `battery` capability alone
       // also marks mains-only models.
       power: isCamera ? (onBatteryPower(eufy, m.sn, m.model, m.capabilities) ? "battery" : "wired") : undefined,
-      canTalk: isCamera ? Boolean(dev.camera?.()?.talkback) : undefined,
+      // canTalk and canCalibrate predate `actions` and are read off it; they stay for hosts that read them.
+      canTalk: isCamera ? (actions.camera ?? []).includes("talkback") : undefined,
       // The SDK offers `ptz().calibrate` only where the product's app sends calibration as one 1700 frame; a host
       // turns it into a Calibrate button, sent as `device.action` `calibrate`.
-      canCalibrate: m.capabilities.includes("ptz") ? typeof dev.ptz?.()?.calibrate === "function" : undefined,
+      canCalibrate: m.capabilities.includes("ptz") ? (actions.ptz ?? []).includes("calibrate") : undefined,
       // A HomeBase, or a camera that is its own station: the SDK's reboot() restarts whatever owns the P2P
       // session, so a camera behind a HomeBase stays false (the same frame would restart its base).
       // Drives a Reboot button in HA.
@@ -167,6 +182,27 @@ export function createDeviceView(ctx) {
     return (manifest.details ?? []).filter((cap) => typeof cap.accessor === "string" && cap.accessor);
   }
 
+  /**
+   * Each capability's callable actions on this device, by accessor, as the SDK's manifest lists them now: a
+   * `device.action` name a host can offer a control for. The SDK installs an action only where the device has it,
+   * and re-resolves that as the device reports, so the list follows the device: `ptz` lists `zoom` on a camera in
+   * its single view and not in its split view. A setter of the capability's own read is left out (device.set
+   * writes it), and so is a capability with no actions left.
+   */
+  function availableActions(manifest) {
+    return Object.fromEntries(
+      readSurfaces(manifest)
+        .map((cap) => {
+          // A setter of one of the capability's own reads is a property write, which device.set already covers.
+          const reads = new Set((cap.reads ?? []).map((r) => r.accessor));
+          const setter = (name) => /^set[A-Z]/.test(name) && reads.has(name[3].toLowerCase() + name.slice(4));
+          const names = [...(cap.actions ?? []).map((a) => a.name), ...(cap.undescribedActions ?? [])];
+          return [cap.accessor, names.filter((name) => !setter(name))];
+        })
+        .filter(([, names]) => names.length > 0),
+    );
+  }
+
   /** Read only the getters named by the SDK manifest; never invoke an action or setter. */
   function decodedReadings(dev, manifest = dev.describe()) {
     const errors = [];
@@ -216,13 +252,19 @@ export function createDeviceView(ctx) {
 
   /**
    * The device's property manifest — the host-relevant half of each PropertySpec, so a frontend can
-   * build the right entity (writable bool → switch, enum → select, number → number, else sensor)
-   * without knowing eufy wire ids. Wire-only fields (paramType, decode, aliases) are omitted.
+   * build the right entity (enumValues → select or labelled sensor, writable bool → switch, number →
+   * number, else sensor) without knowing eufy wire ids. Wire-only fields (paramType, decode, aliases)
+   * are omitted.
+   *
+   * `type` is the raw wire type, kept as the SDK states it so a host can coerce a value it writes.
+   * `kind` is the presentation: every spec with a non-empty `enumValues` is a fixed choice and carries
+   * `kind: "enum"`, whatever its `type` (the SDK states some enums as type "number" or kind "scalar").
+   * A `bitfield` keeps its kind: its values name bits, not one choice.
    */
   function propertySpecs(dev) {
     const reported = (dev.properties ?? []).map((p) => ({
       name: p.name,
-      type: p.type, // "bool" | "number" | "string" | "enum"
+      type: p.type, // raw wire type: "bool" | "number" | "string" | "enum"
       unit: p.unit, // "%", "°C", "dBm", …
       kind: p.kind, // percent | celsius | dbm | seconds | …
       writable: p.writable, // a setter exists (device.set accepts it)
@@ -272,16 +314,29 @@ export function createDeviceView(ctx) {
     }
     // A HomeBase 3's storage figures, read by the bridge (station-storage.mjs).
     const storage = ctx.stationStorageSpecs?.(dev.sn, dev.describe?.().model) ?? [];
-    return [...reported, ...writeOnly, ...storage];
+    return [...reported, ...writeOnly, ...storage].map(enumKind);
+  }
+
+  /** A spec with a non-empty `enumValues` as `kind: "enum"`, unless it is a bitfield; every other field kept. */
+  function enumKind(spec) {
+    const fixedChoice = spec.enumValues && Object.keys(spec.enumValues).length > 0 && spec.kind !== "bitfield";
+    return fixedChoice && spec.kind !== "enum" ? { ...spec, kind: "enum" } : spec;
+  }
+
+  /** The summary's liveness facts for one SDK Device, read from state already held (no device traffic). */
+  function livenessOf(dev) {
+    const m = dev.describe();
+    return liveness(m.sn, stationOf(dev, m.sn).stationSn, activityWindowMs(eufy, m));
   }
 
   async function deviceList() {
     const devices = await eufy.getDevices();
     ctx.noteStorageStations?.(devices); // which stations station-storage.mjs reads
+    ctx.trackAvailability?.(devices); // which devices availability.mjs watches for reachability flips
     return Promise.all(
       devices.map((d) => describeDevice(d.sn).catch((e) => ({ sn: d.sn, error: String(e?.message ?? e) }))),
     );
   }
 
-  return { describeDevice, propertyState, propertySpecs, decodedProperties, deviceList };
+  return { describeDevice, propertyState, propertySpecs, decodedProperties, deviceList, livenessOf };
 }

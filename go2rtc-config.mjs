@@ -10,6 +10,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parse, stringify } from "yaml";
 import { modelVideoCodec } from "./src/camera-codecs.mjs";
+import { recorderStreamId } from "./src/camera-views.mjs";
 
 // A device that carries live video: a describeDevice() summary with a `stream` path (capabilities
 // include camera/video). This matches what HA turns into a camera entity — using deviceClass here
@@ -28,16 +29,17 @@ const isCamera = (d) => Boolean(d.stream);
  */
 export const restreamCarriesLiveAudio = (cfg, sn) => cfg?.liveAudio !== false && !cfg?.noAudio?.includes(sn);
 
-// A converted camera's keyframe is rate-capped near the size the eufy cameras send themselves —
-// uncapped, x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
-const RATE_CAP = "#raw=-maxrate 1500k -bufsize 1000k";
+// A converted camera is rate-capped, by default near the rate the eufy cameras send themselves: uncapped,
+// x264 made ~1.8 Mbit/s of a dusk picture that reached WebRTC with holes and froze the view.
+// TRANSCODE_MAXRATE_KBPS (`cfg.transcodeMaxrateKbps`) sets the cap; the buffer stays two thirds of it.
+const rateCap = (kbps = 1500) => `#raw=-maxrate ${kbps}k -bufsize ${Math.round((kbps * 2) / 3)}k`;
 // How a camera's video reaches go2rtc: copied, or converted to H.264 for the cameras listed in
 // TRANSCODE_H264 (for H.265 cameras that won't play in a Pi's Chromium / Chrome WebRTC). Height is -2
 // (x264 needs even dimensions; -1 can come out odd).
 function videoParams(cfg, sn) {
   if (!cfg.transcodeH264?.includes(sn)) return "#video=copy";
   const size = cfg.transcodeWidth ? `#width=${cfg.transcodeWidth}#height=-2` : "";
-  return `#video=h264${size}${RATE_CAP}`;
+  return `#video=h264${size}${rateCap(cfg.transcodeMaxrateKbps)}`;
 }
 
 /** The same video/audio sources for startup YAML and cameras discovered after boot. */
@@ -55,8 +57,11 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
     // cold battery camera cost ~3 s before the first frame (measured on a T8170: 9.6-10.2 s -> 6.3-7.3 s).
     // Use a named template: inline {input} is interpreted as a go2rtc source replacement.
     // Models whose raw feed codec is known (src/camera-codecs.mjs) tell ffmpeg the format instead of probing.
+    // Any other model is still probed, since one model can send either codec (a T8214 sends H.265 on an NVR), but
+    // only for as long as naming the codec and size takes. ffmpeg's default probe also measures the frame rate:
+    // that held each start for ~3 s, and the viewer then waited for the next keyframe on top.
     const codec = modelVideoCodec(d.model);
-    const input = codec === "h264" ? "#input=eufy_h264" : codec === "hevc" ? "#input=eufy_hevc" : "";
+    const input = codec === "h264" ? "#input=eufy_h264" : codec === "hevc" ? "#input=eufy_hevc" : "#input=eufy_probe";
     // TRANSCODE_H264 names the physical camera, so every optical view it advertises is converted alike.
     const video = videoParams(cfg, d.sn);
     for (const view of (d.views ?? [{ id: d.sn, stream: d.stream }]).flatMap((view) => [
@@ -66,21 +71,37 @@ export function cameraStreams(cfg, devices, { includeBackchannel = true } = {}) 
       const base = `http://${cfg.selfHost}:${cfg.port}`;
       // Live audio is a second/third source; without it the restream is video-only and the device
       // summary's `restreamAudio` stays false (see restream-audio.mjs). `#raw=eufy_audio_timestamps`
-      // is the whitespace-free named template go2rtc's dynamic-source API needs.
+      // is the whitespace-free named template go2rtc's dynamic-source API needs. The Opus loopback reads
+      // the stream it belongs to (`name`).
       const audioPath = view.stream.replace(/^\/stream\//, "/audio/");
-      const sources = restreamCarriesLiveAudio(cfg, d.sn)
-        ? [
-            `ffmpeg:${base}${view.stream}${video}#async${input}`,
-            `${base}${audioPath}`,
-            `ffmpeg:${view.id}#audio=opus#raw=eufy_audio_timestamps`,
-          ]
-        : [`ffmpeg:${base}${view.stream}${video}#async${input}`];
-      if (includeBackchannel && d.canTalk && view.id === d.sn) {
+      const avSources = (name, streamPath) =>
+        restreamCarriesLiveAudio(cfg, d.sn)
+          ? [
+              `ffmpeg:${base}${streamPath}${video}#async${input}`,
+              `${base}${audioPath}`,
+              `ffmpeg:${name}#audio=opus#raw=eufy_audio_timestamps`,
+            ]
+          : [`ffmpeg:${base}${streamPath}${video}#async${input}`];
+      const sources = avSources(view.id, view.stream);
+      const primary = view.id === d.sn;
+      if (includeBackchannel && d.canTalk && primary) {
+        // eufy-sdk's talkback takes mono AAC-LC 16 kHz except on T8200/T8201 (stereo).
+        const channels = /^T820[01]/.test(d.model ?? "") ? 2 : 1;
+        // go2rtc >= 1.10 sends NUT to an exec backchannel unless told otherwise; this command reads raw A-law.
         sources.push(
-          `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac 2 -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1`,
+          `exec:ffmpeg -fflags nobuffer -f alaw -ar 8000 -ac 1 -i - -c:a aac -ar 16000 -ac ${channels} -b:a 32k -flush_packets 1 -f adts -method POST ${base}/talkback/${d.sn}#backchannel=1#format=pcm#audio=alaw/8000`,
         );
       }
       streams.set(view.id, sources);
+      // `<sn>_live`, for recorders: the primary view's video with `?instant=0`, which waits for live
+      // video instead of starting on the kept keyframe or the stand-in picture. Instant start applies to
+      // the primary view only, so a secondary view or output size already waits for live video and gets
+      // no variant. Same audio sources, no talk backchannel (a recorder does not talk).
+      if (primary) {
+        const name = recorderStreamId(d.sn);
+        const sep = view.stream.includes("?") ? "&" : "?";
+        streams.set(name, avSources(name, `${view.stream}${sep}instant=0`));
+      }
     }
   }
   return streams;
@@ -127,9 +148,13 @@ export async function rememberConfiguredStreams(cfg, streams) {
   await writeFile(cfg.go2rtcConfig, stringify(config, { lineWidth: 0 }), "utf8");
 }
 
-/** Source names belonging to the SDK's default or numbered optical views of one device. */
+/** Source names belonging to one device: its default, numbered and combined views, and its recorder stream. */
 export function isDeviceStream(name, sn) {
-  return name === sn || (name.startsWith(sn) && /^_view_(0|[1-9]\d*)$/.test(name.slice(sn.length)));
+  return (
+    name === sn ||
+    name === recorderStreamId(sn) ||
+    (name.startsWith(sn) && /^_view_(all|0|[1-9]\d*)$/.test(name.slice(sn.length)))
+  );
 }
 
 /** Only an explicit SDK deviceRemoved event retires a camera; an absent discovery entry does not. */
@@ -153,8 +178,11 @@ export async function writeGo2rtcConfig(cfg, devices) {
     "webrtc:",
     `  listen: ":${cfg.go2rtcWebrtcPort ?? 8555}"`,
     "ffmpeg:",
-    '  eufy_h264: "-analyzeduration 0 -probesize 32768 -f h264 -i {input}"',
-    '  eufy_hevc: "-analyzeduration 0 -probesize 32768 -f hevc -i {input}"',
+    // `-thread_type slice`: by default ffmpeg decodes several frames at once and holds back about one per thread.
+    // A converted (TRANSCODE_H264) picture then ran 0.3-1 s behind its sound. A copied feed is not decoded.
+    '  eufy_h264: "-thread_type slice -analyzeduration 0 -probesize 32768 -f h264 -i {input}"',
+    '  eufy_hevc: "-thread_type slice -analyzeduration 0 -probesize 32768 -f hevc -i {input}"',
+    '  eufy_probe: "-thread_type slice -analyzeduration 0 -probesize 32768 -i {input}"',
     '  eufy_audio_timestamps: "-af asetpts=N/SR/TB"',
   ];
   const yaml = lines.join("\n") + "\n" + stringify({ streams: Object.fromEntries(streams) }, { lineWidth: 0 });

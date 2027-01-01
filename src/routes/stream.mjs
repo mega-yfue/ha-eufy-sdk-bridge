@@ -2,10 +2,13 @@
 // disconnecting stops it.
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isSupersededStreamClient } from "../../streams.mjs";
+import { isSignInNeeded, isSupersededStreamClient } from "../../streams.mjs";
 import { createLiveStillTap, keyframeCodec, lastLiveKeyframeFile } from "../live-still.mjs";
+import { restreamCarriesLiveAudio } from "../../go2rtc-config.mjs";
 import { liveFeedOpener } from "../live-feed.mjs";
+import { createLiveClock } from "../live-clock.mjs";
 import { loadPrimer, startPrimer } from "../stream-primer.mjs";
+import { deliversVideo, startOnKeyframe } from "../recorder-start.mjs";
 import { placeholderFor } from "../stream-placeholder.mjs";
 import { modelVideoCodec } from "../camera-codecs.mjs";
 import { openAdts, isNoLiveAudio, isNoAudioEvidence, ADTS_CONTENT_TYPE } from "../live-audio.mjs";
@@ -18,7 +21,7 @@ import {
   describeAdtsFormat,
 } from "../audio-primer.mjs";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews } from "../camera-views.mjs";
+import { COMBINED_VIEW, cameraViews, liveViewOptions, recorderStreamId, viewOutputs } from "../camera-views.mjs";
 import { json, isUnreachable, firstChunk } from "../http-util.mjs";
 
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
@@ -27,9 +30,9 @@ const STREAM_CONSUMER_LOG_MS = Number(process.env.BRIDGE_STREAM_CONSUMER_LOG_MS 
 
 export function createStreamRoute(ctx, shared) {
   const { cfg, eventImageDir } = ctx;
-  const { openStreamClient, dropClient, deviceModel } = shared;
+  const { openStreamClient, dropClient, deviceModel, mustSignInFirst } = shared;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = shared;
-  const { openFeeds, failedLeases, dropWhenIdle } = shared;
+  const { openFeeds, failedLeases, dropWhenIdle, stationCalls } = shared;
 
   // Ask go2rtc who is CONSUMING a stream (its remote address / user-agent / protocol) and log each — so
   // a stream that keeps opening "by itself" can be traced to the real viewer (an HA card, a recording,
@@ -62,6 +65,13 @@ export function createStreamRoute(ctx, shared) {
     }
   }
 
+  // One clock per live view: its /stream and /audio send by the same one (see live-clock.mjs).
+  const liveClocks = new Map(); // source id -> clock
+  function liveClock(id) {
+    if (!liveClocks.has(id)) liveClocks.set(id, createLiveClock());
+    return liveClocks.get(id);
+  }
+
   // How many consumers go2rtc lists for a stream, or null when go2rtc cannot be asked (disabled, not ready).
   async function go2rtcConsumerCount(sn) {
     if (ctx.go2rtcConsumerCount) return ctx.go2rtcConsumerCount(sn); // tests
@@ -77,9 +87,25 @@ export function createStreamRoute(ctx, shared) {
     }
   }
 
+  // Whether go2rtc has started sending to a viewer of this stream's video, or null when it cannot be asked. Its own
+  // Opus conversion is listed as a viewer too, but takes the sound only, and before the real viewer plays.
+  async function go2rtcDelivers(name) {
+    if (ctx.go2rtcDelivers) return ctx.go2rtcDelivers(name); // tests
+    try {
+      const r = await fetch(`http://127.0.0.1:${go2rtcApiPort}/api/streams?src=${encodeURIComponent(name)}`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (!r.ok) return null;
+      return deliversVideo((await r.json())?.consumers);
+    } catch {
+      return null;
+    }
+  }
+
   // A battery camera's stream reached its budget (see live-feed.mjs): keep it going while someone still
   // watches, up to STREAM_BATTERY_MAX_MS. Not extending lets the SDK stop the stream after its grace.
-  async function onStreamBudget(sn, notice, res) {
+  // `name` is the go2rtc stream the request serves: `<sn>`, or `<sn>_live` for a request without instant start.
+  async function onStreamBudget(sn, notice, res, name = sn) {
     if (res.destroyed) return; // this viewer left; another request on the same camera may still extend
     const starts = [...(openFeeds.get(sn) ?? [])].map((e) => e.startedAt);
     const streamedMs = starts.length ? Date.now() - Math.min(...starts) : 0;
@@ -90,7 +116,7 @@ export function createStreamRoute(ctx, shared) {
       );
       return;
     }
-    const consumers = await go2rtcConsumerCount(sn);
+    const consumers = await go2rtcConsumerCount(name);
     if (consumers === 0) {
       ctx.eventLog?.(`/stream ${sn} → battery budget not extended: go2rtc lists no viewer`);
       return;
@@ -105,19 +131,34 @@ export function createStreamRoute(ctx, shared) {
   // Log every /stream request's IMMEDIATE requester (IP + UA). Normally that's go2rtc's own ffmpeg on
   // localhost; anything else means something is pulling the bridge feed directly — itself a finding.
   // Then (throttled) ask go2rtc who the real consumer is.
-  function noteStreamRequest(sn, req) {
+  function noteStreamRequest(sn, req, name = sn, kind = "stream") {
     const ip = req.socket?.remoteAddress ?? "?";
     const ua = req.headers["user-agent"] ?? "";
-    ctx.eventLog?.(`/stream ${sn} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
+    const label = name === sn ? sn : `${sn} (${name})`;
+    ctx.eventLog?.(`/${kind} ${label} requested by ${ip}${ua ? ` (UA: ${ua})` : ""}`);
     if (!STREAM_CONSUMER_LOG_MS) return;
     const now = Date.now();
-    if (now - (lastConsumerLog.get(sn) ?? 0) < STREAM_CONSUMER_LOG_MS) return;
-    lastConsumerLog.set(sn, now);
-    void logStreamConsumers(sn);
+    if (now - (lastConsumerLog.get(name) ?? 0) < STREAM_CONSUMER_LOG_MS) return;
+    lastConsumerLog.set(name, now);
+    void logStreamConsumers(name);
   }
 
-  return async function stream(req, res, { kind, sn, view, outputResolution, source }) {
-    noteStreamRequest(sn, req); // trace who is pulling this stream (incl. go2rtc's real consumers)
+  // The station live-call slot a request holds (see station-calls.mjs) lives in `call.release`. A request that
+  // ends up streaming hands it to its feed's cleanup; on every other way out it is released here.
+  return async function stream(req, res, route) {
+    const call = { release: null };
+    try {
+      return await serve(req, res, route, call);
+    } finally {
+      call.release?.();
+    }
+  };
+
+  async function serve(req, res, { kind, sn, view, outputResolution, source, instant: allowInstant = true }, call) {
+    // `?instant=0` (the `<sn>_live` go2rtc stream, for recorders) waits for live video: no kept keyframe and no
+    // stand-in, so a recording never starts on a frozen picture. go2rtc lists its consumers under `<sn>_live`.
+    const go2rtcName = kind === "stream" && !allowInstant ? recorderStreamId(sn) : sn;
+    noteStreamRequest(sn, req, go2rtcName, kind); // trace who is pulling this stream (incl. go2rtc's real consumers)
     if (cfg.streamIdleMs) lastPullAttempt.set(sn, Date.now()); // consumer is asking (watched vs. gone)
     // Idle-suspended: no detection recently, so don't reopen the P2P session. go2rtc's ffmpeg source
     // retries into this until a detection or the consumer giving up lifts it (see streamIdleTick).
@@ -132,12 +173,37 @@ export function createStreamRoute(ctx, shared) {
       return json(res, 503, {
         error: `stream backing off after a failed open (${ctx.state.streamBackoff?.get(sn)?.reason ?? "unknown error"}) — retry in ${Math.ceil(backoff / 1000)}s`,
       });
+    // Refused before it is primed: go2rtc retries a source that fails to open ever more slowly, down to once a
+    // minute, but reconnects every second to one that opened and ended.
+    if (mustSignInFirst(sn)) return json(res, 503, { error: "not authenticated", auth: ctx.authStatus?.() });
     // The viewer can leave while the session is still opening (login, P2P connect, warm-up). Watch for
     // that from the start: a feed opened for nobody would hold the camera's live source open and report
     // it as streaming until the idle timeout.
     let gone = false;
     const onGone = () => (gone = true);
     res.once("close", onGone);
+    // STATION_LIVE_CALL_MAX: a station at its cap gets no further call. Wait briefly for one to end, before
+    // anything is sent, so a refusal is still a status code: go2rtc retries a source that fails to open ever
+    // more slowly, instead of every second. Requests sharing this camera's live source share its slot.
+    if (stationCalls) {
+      const key = `live:${source.id}`;
+      call.release = stationCalls.tryAcquire(sn, key);
+      if (!call.release && cfg.stationLiveCallWaitMs > 0) {
+        const { station, open, max } = stationCalls.usage(sn);
+        ctx.eventLog?.(
+          `/stream ${sn} → station ${station} has ${open}/${max} live calls open — waiting for one to end`,
+        );
+        call.release = await stationCalls.acquire(sn, key, cfg.stationLiveCallWaitMs);
+      }
+      if (!call.release) {
+        const { station, open, max } = stationCalls.usage(sn);
+        const error = `station ${station} is at its live-call cap (${open}/${max} open, STATION_LIVE_CALL_MAX) — retry when a stream ends`;
+        ctx.eventLog?.(`/stream ${sn} → 503 ${error}`);
+        res.off("close", onGone);
+        return json(res, 503, { error });
+      }
+      if (gone) return; // left while waiting for a slot
+    }
     // Instant start: answer now with the last live keyframe, repeated until the live feed takes over, so
     // the consumer's RTSP DESCRIBE does not time out while the camera wakes (see stream-primer.mjs).
     // A camera never watched here has no kept keyframe: it starts with the stand-in picture instead, in the
@@ -146,8 +212,13 @@ export function createStreamRoute(ctx, shared) {
     // track in another codec. Only where live keyframes are kept, so the next start has the real picture.
     // Only the primary view: whether a secondary one exists is known once the camera answers, and that
     // answer must stay a 404 rather than a primed response.
-    const instant = kind === "stream" && cfg.streamInstantStart && view === 0 && !outputResolution;
-    let primer = instant ? await loadPrimer(eventImageDir, sn) : null;
+    const instant = kind === "stream" && allowInstant && cfg.streamInstantStart && view === 0 && !outputResolution;
+    // A kept keyframe past STREAM_PRIMER_MAX_AGE_MS counts as none: an old scene is worse than the stand-in.
+    const onStale = (ageMs) =>
+      ctx.eventLog?.(
+        `/stream ${sn} → last live picture not used: ${(ageMs / 3_600_000).toFixed(1)} h old, past STREAM_PRIMER_MAX_AGE_MS`,
+      );
+    let primer = instant ? await loadPrimer(eventImageDir, sn, { maxAgeMs: cfg.streamPrimerMaxAgeMs, onStale }) : null;
     if (!primer && instant && cfg.streamPlaceholder && eventImageDir) {
       const stand = placeholderFor(modelVideoCodec(await deviceModel(sn)));
       if (stand) primer = { ...stand, placeholder: true };
@@ -163,9 +234,9 @@ export function createStreamRoute(ctx, shared) {
     // /audio answers at once too, with silence in the camera's last live audio format, so a waking camera
     // does not hold the consumer's DESCRIBE on the audio source (see audio-primer.mjs). A camera whose audio
     // was never heard here starts the old way: waiting for its first frame, or a 404 when it has none.
-    // Primary view only, as above.
+    // A secondary view has a format of its own, kept only once its audio was heard, so it is known to exist.
     const audioFormat =
-      kind === "audio" && cfg.streamInstantStart && view === 0 ? await loadAudioFormat(eventImageDir, source.id) : null;
+      kind === "audio" && cfg.streamInstantStart ? await loadAudioFormat(eventImageDir, source.id) : null;
     if (audioFormat && !gone) {
       res.writeHead(200, { "content-type": ADTS_CONTENT_TYPE, "cache-control": "no-cache" });
       stopPrimer = startAudioPrimer(res, audioFormat).stop;
@@ -220,16 +291,33 @@ export function createStreamRoute(ctx, shared) {
                 void rememberAudioFormat(eventImageDir, source.id, bytes);
               }
             : undefined;
+        // Only these wired NVR views have verified millisecond timestamps.
+        const stamped =
+          !outputResolution &&
+          dev.stationSn?.startsWith("T8N00") &&
+          ((desc?.model === "T8E00" && (view < 2 || view === COMBINED_VIEW)) ||
+            (["T8P00", "T8P10"].includes(desc?.model) && view === 0)) &&
+          client.powerTierOf?.(sn) === "wired";
+        const clock = stamped && restreamCarriesLiveAudio(cfg, sn) ? liveClock(source.id) : undefined;
+        const onAudioEnd = (filledMs) => {
+          if (filledMs)
+            ctx.eventLog?.(`/audio ${sn} → ${(filledMs / 1000).toFixed(1)} s of lost sound was sent as silence`);
+        };
         const openFeed =
           kind === "audio"
-            ? cam?.live && (async (opts) => openAdts(await cam.live(opts)))
+            ? cam?.live &&
+              (async (opts) =>
+                openAdts(await cam.live(opts), { primed: Boolean(audioFormat), until: res, clock, onEnd: onAudioEnd }))
             : liveFeedOpener(cam, {
-                ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res) } : {}),
+                pace: stamped,
+                clock,
+                ...(battery ? { onBudget: (notice) => void onStreamBudget(sn, notice, res, go2rtcName) } : {}),
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });
         if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
-        if (!cameraViews(cam).includes(view)) return fail(404, { error: "unsupported camera view", view });
-        if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+        const views = cameraViews(dev);
+        if (!views.includes(view)) return fail(404, { error: "unsupported camera view", view });
+        if (outputResolution && !viewOutputs(view, cam).includes(outputResolution))
           return fail(404, { error: "unsupported output resolution" });
         if (gone) return stopPrimer?.(); // don't wake the camera for a viewer that already left
         // The battery budget only takes effect when this call opens the session, which it does: the stream
@@ -237,7 +325,7 @@ export function createStreamRoute(ctx, shared) {
         const budget = cfg.streamBatteryBudgetMs;
         const opts = {
           ...(budget ? { batteryBudgetMs: budget } : {}),
-          ...(view === 0 ? {} : { view }),
+          ...liveViewOptions(views, view),
           ...(outputResolution ? { outputResolution } : {}),
         };
         feed = await openFeed(Object.keys(opts).length ? opts : undefined); // Annex-B
@@ -281,6 +369,8 @@ export function createStreamRoute(ctx, shared) {
           }
         }
         ctx.noteStreamOpened?.(sn); // reachable again → clear any failure backoff
+        const releaseCall = call.release; // the slot now lives as long as this feed
+        call.release = null;
         let feeds = openFeeds.get(sn);
         if (!feeds) openFeeds.set(sn, (feeds = new Set()));
         // `peers` lets the idle sweep close every open request for this camera, not only this one.
@@ -295,8 +385,15 @@ export function createStreamRoute(ctx, shared) {
             "content-type": kind === "audio" ? ADTS_CONTENT_TYPE : "application/octet-stream",
             "cache-control": "no-cache",
           });
-        res.write(first);
-        feed.pipe(res);
+        // A recorder's stream pulled by the bundled go2rtc waits for the recorder to play (see recorder-start.mjs).
+        const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress);
+        let stopStart;
+        if (kind === "stream" && !allowInstant && local && cfg.go2rtcEnable !== false && liveCodec) {
+          stopStart = startOnKeyframe(res, feed, first, { isDelivering: () => go2rtcDelivers(go2rtcName) });
+        } else {
+          res.write(first);
+          feed.pipe(res);
+        }
         // Remember the stream's latest keyframe so the still can show what was last SEEN, not only the
         // last event — without ever waking the camera for it (see live-still.mjs).
         const still =
@@ -315,6 +412,7 @@ export function createStreamRoute(ctx, shared) {
         const cleanup = () => {
           if (cleanedUp) return;
           cleanedUp = true;
+          stopStart?.();
           void still?.flush();
           feed.destroy();
           // pipe() ends the response only on a clean end. A feed that failed (P2P drop, warm-up timeout) or
@@ -322,6 +420,7 @@ export function createStreamRoute(ctx, shared) {
           // response instead, so go2rtc reconnects right away.
           if (!feed.readableEnded) res.destroy();
           feeds.delete(entry);
+          releaseCall?.();
           if (dropWhenIdle.has(lease) && ![...feeds].some((other) => other.lease === lease)) {
             dropWhenIdle.delete(lease);
             dropClient(sn, lease); // the open that failed on this client earlier — now nobody uses it
@@ -346,9 +445,18 @@ export function createStreamRoute(ctx, shared) {
           if (isNoAudioEvidence(e)) await forgetAudioFormat(eventImageDir, source.id);
           return fail(404, { error: e.message });
         }
+        // An incompatible viewer holds the source. Keep its session and let the next pull try as soon as it leaves.
+        if (e?.name === "StationStreamBusyError")
+          return fail(503, { error: "station is serving another camera or view" });
         // Our client was dropped (or the bridge is shutting down) before its login finished: nothing was
         // opened and the camera did not fail, so neither arm the backoff nor drop the client that replaced it.
         if (isSupersededStreamClient(e)) return fail(503, { error: String(e?.message ?? e) });
+        // The user has to sign in first (see openStreamClient). The camera did not fail, so no backoff: its stream
+        // opens again right after. And no retry, which would only have eufy send another code.
+        if (isSignInNeeded(e)) {
+          ctx.eventLog?.(`/stream ${sn} → not opened: eufy needs the user to sign in (${e.login?.status})`);
+          return fail(503, { error: "not authenticated", auth: ctx.authStatus?.() });
+        }
         const reason = String(e?.message ?? e);
         // A failed attempt has usually woken a sleeping camera (it answers the cloud lookup only once it is
         // up), so try again at once — on a fresh session — before failing the request.
@@ -382,5 +490,5 @@ export function createStreamRoute(ctx, shared) {
         return fail(502, { error: reason });
       }
     }
-  };
+  }
 }

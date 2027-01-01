@@ -23,6 +23,7 @@ import { installConsoleTimestamps } from "./src/log-time.mjs";
 import { loadBridgeId } from "./src/bridge-id.mjs";
 import { createState } from "./src/state.mjs";
 import { createActivity } from "./src/activity.mjs";
+import { createAvailability } from "./src/availability.mjs";
 import { createEufy } from "./src/client.mjs";
 import { createFaces } from "./src/faces.mjs";
 import { createDeviceView } from "./src/device-view.mjs";
@@ -37,6 +38,9 @@ import { createSolix } from "./src/solix.mjs";
 import { createClips } from "./src/clip.mjs";
 import { createRecordings } from "./src/recordings.mjs";
 import { createRecordingArchive } from "./src/recording-archive.mjs";
+import { createPersonHistory } from "./src/nvr-person-history.mjs";
+import { createMotionHistory } from "./src/motion-history.mjs";
+import { createLegacyPush } from "./src/legacy-push.mjs";
 import { createStationStorage } from "./src/station-storage.mjs";
 import { createHttpHandler } from "./src/http-routes.mjs";
 import { createWsServer } from "./src/ws-server.mjs";
@@ -47,6 +51,10 @@ installConsoleRedaction();
 if (/^(1|true|yes|on)$/i.test(process.env.LOG_TIMESTAMPS ?? "")) installConsoleTimestamps();
 const config = loadConfig();
 const { cfg, DEBUG, DEBUG_P2P, EVENT_LOG, eventImageDir } = config;
+if (config.invalidMotionHistoryPollMs)
+  console.warn(
+    "[bridge] EUFY_MOTION_HISTORY_POLL_MS must be an integer from 30000 to 2147483647 ms; motion history disabled",
+  );
 
 // last-event thumbnails live in the (mounted) data dir alongside the session file.
 fs.mkdirSync(eventImageDir, { recursive: true });
@@ -69,7 +77,8 @@ const ctx = { ...config, eufy, state, bridgeId: loadBridgeId(cfg.bridgeIdFile) }
 
 // Per-device "last heard locally" clock: any inbound event stamps the device alive, so liveness can trust
 // local activity over the cloud `lastSeen` (which lies for devices that report locally, not to the cloud).
-const activity = createActivity();
+// Hearing from a device re-checks its reachability (availability.mjs).
+const activity = createActivity({ onNote: (sn) => ctx.checkAvailability?.(sn) });
 ctx.noteActivity = activity.noteActivity;
 ctx.heardMs = activity.heardMs;
 
@@ -79,6 +88,7 @@ Object.assign(
   ctx,
   createFaces(ctx),
   createDeviceView(ctx),
+  createAvailability(ctx),
   createWarmup(ctx),
   createStreamIdle(ctx),
   createWatchdog(ctx),
@@ -90,7 +100,10 @@ Object.assign(
   createClips(ctx),
   createRecordings(ctx),
   createRecordingArchive(ctx),
+  createPersonHistory(ctx),
   createStationStorage(ctx),
+  createMotionHistory(ctx),
+  createLegacyPush(ctx),
 );
 
 const httpServer = http.createServer(createHttpHandler(ctx));
@@ -104,6 +117,7 @@ ctx.listenForSessionExpiry();
 eufy.on("pushConnect", () => {
   state.flags.pushConnected = true;
   state.flags.pushSince = Date.now();
+  void ctx.registerLegacyPush();
 });
 eufy.on("pushDisconnect", () => {
   state.flags.pushConnected = false;
@@ -153,6 +167,7 @@ async function shutdown() {
   clearInterval(timers.stationStorage);
   clearTimeout(timers.stationStorageRetry);
   timers.stationStorage = null; // a read still finishing plans no retry
+  ctx.stopMotionHistory();
   flags.go2rtcProc?.kill();
   await ctx.stopLockActivity();
   await closeStreamClients();

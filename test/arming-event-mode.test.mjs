@@ -44,7 +44,7 @@ test("withArmingMode: leaves the payload alone when the mode cannot be read", as
 });
 
 /** Boot the event wiring against a fake client and collect what reaches the WS clients. */
-async function boot(eufy) {
+async function boot(eufy, overrides = {}) {
   const sent = [];
   const state = { flags: {}, timers: {}, clients: new Set() };
   const ctx = {
@@ -68,6 +68,7 @@ async function boot(eufy) {
     warmFaceRoster: async () => {},
     warmLastEventImages: async () => {},
     watchdogTick: async () => {},
+    ...overrides,
   };
   await createBoot(ctx).completeBoot();
   clearInterval(state.timers.watchdog);
@@ -107,4 +108,25 @@ test("boot: other events are forwarded as before", async () => {
     sent.filter((m) => m.event === "propertyChanged"),
     [{ event: "propertyChanged", deviceSn: "CAM", property: "brightness", value: 90 }],
   );
+});
+
+test("boot: a motion push matched to history is logged but not forwarded", async () => {
+  const eufy = fakeEufy({});
+  const log = [];
+  const activity = [];
+  const sn = "T8910-TEST1234";
+  const sent = await boot(eufy, {
+    forwardMotionPush: () => false,
+    eventLog: (message) => log.push(message),
+    noteActivity: (deviceSn) => activity.push(deviceSn),
+    noteDetection: () => assert.fail("matched motion must not trigger detection refresh"),
+  });
+  eufy.emit("motion", { deviceSn: sn });
+  assert.deepEqual(
+    sent.filter((m) => m.event === "motion"),
+    [],
+  );
+  assert.deepEqual(activity, [sn]);
+  assert.ok(log.some((line) => line.includes("push in: motion") && line.includes("suppressed")));
+  assert.ok(log.every((line) => !line.includes(sn)));
 });

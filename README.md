@@ -28,6 +28,7 @@ drift out of sync.
 
 Camera summaries advertise SDK-supported optical views and their stream, snapshot and go2rtc source
 identifiers. A secondary optic uses `?view=<view>` on the HTTP endpoints; the primary URLs stay unchanged.
+A multi-lens camera on a T8N00 also has `?view=all`, its lenses in one picture.
 See [optical views](./docs/ws-protocol.md#optical-views) for selection, older-SDK behavior and per-view stills.
 
 Camera discovery is reconciled with the bundled go2rtc every 30 seconds. A camera learned after login
@@ -36,12 +37,20 @@ sources, while a confirmed SDK `deviceRemoved` event retires that camera and its
 
 `restreamAudio`, on the camera and on each view, is true only when that view's RTSP restream carries
 live audio and will answer RTSP DESCRIBE immediately: `STREAM_INSTANT_START` is on, the video primer
-applies to that view (a kept keyframe, or the `STREAM_PLACEHOLDER` stand-in for a model with a known codec), and a saved audio format
+applies to that view (a kept keyframe no older than `STREAM_PRIMER_MAX_AGE_MS`, or the `STREAM_PLACEHOLDER` stand-in for a model with a known codec), and a saved audio format
 lets `/audio` answer at once. The bridge learns that format from `/audio` and from the first audio frame
 of a primary `/stream` opened through the SDK `live()` consumer, which is how a battery camera is watched.
 It is false otherwise, including before any live audio has been heard and on every secondary view. There
 is no environment variable for the field. See
 [`restreamAudio`](./docs/ws-protocol.md#restreamaudio).
+
+**Recording a camera:** point a recorder (ffmpeg, Home Assistant's `camera.record`, Frigate) at
+`rtsp://<host>:8554/<sn>_live`, not at `rtsp://<host>:8554/<sn>`. With instant start on, `<sn>` begins with
+the last live picture (or a "waking up" stand-in) repeated until the camera's video arrives, so a recording
+of a cold battery camera would start with several seconds of frozen picture. `<sn>_live` pulls
+`/stream/<sn>?instant=0`, which waits for live video instead; it carries the same audio and has no talk
+backchannel. It exists for the primary view only. See
+[recorder stream](./docs/ws-protocol.md#recorder-stream-sn_live).
 
 ## Run it
 
@@ -64,6 +73,15 @@ or with Compose (`cp .env.example .env` first): `docker compose up -d`.
 **Full deploy guide (alongside Home Assistant, config reference, first-run 2FA/captcha):**
 [docs/docker-compose.md](./docs/docker-compose.md) · **WS protocol:** [docs/ws-protocol.md](./docs/ws-protocol.md) ·
 **Troubleshooting:** [docs/troubleshooting.md](./docs/troubleshooting.md)
+
+## Optional motion history configuration
+
+| Env var                       | Default | Meaning                                                                                           |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `EUFY_MOTION_HISTORY_POLL_MS` | off     | T8910 motion recovery on P2P HomeBase 3; minimum 30000 ms, start at 60000 ms. RTC routes skipped. |
+
+See the [configuration reference](./docs/docker-compose.md#optional-t8910-local-motion-history)
+for latency and shared database lock limitations.
 
 ## Where it fits
 
@@ -105,7 +123,7 @@ Every PR into `main` or `dev` runs the CI gate ([`.github/workflows/ci.yml`](./.
 `npm ci` → lint → compile (`node --check` on each `.mjs`) → test. `main` is the public release line;
 `dev` is the development line (rolling `:dev` image).
 
-T8400/T8410 live feeds use a named raw H.264 ffmpeg input to avoid format-probe misidentification. Video remains copied with wall-clock timestamps (`#async`); other models retain automatic input detection. This does not transcode H.265 feeds.
+T8400/T8410 live feeds use a named raw H.264 ffmpeg input to avoid format-probe misidentification. Video remains copied with wall-clock timestamps (`#async`); other models retain automatic input detection, kept short (`-probesize 32768`) so a live view does not wait ~3 s for ffmpeg to measure the frame rate. This does not transcode H.265 feeds.
 
 ## NVR Full-HD output
 

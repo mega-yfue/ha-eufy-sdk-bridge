@@ -11,11 +11,14 @@ export function createFaceRoster(ctx, { faceNames, withDbLock, awaitSessions }) 
    * the SDK (`getStationFaces`). Faces are account-wide, so every station's rows merge into one map. Runs
    * under the DB lock: the SDK's read shares the session's `dbChunk` stream with the history reads here.
    * A station that fails just contributes nothing, and `personDetected` falls back to Unknown for its ids.
+   * A battery camera that is its own station is not asked: the read opens its connection, which wakes it.
    */
   async function warmFaceRoster() {
     return withDbLock(async () => {
       for (const [stationSn] of await awaitSessions()) {
         try {
+          // The camera check too: a HomeBase that reports its backup battery counts as "battery".
+          if (eufy.powerTierOf?.(stationSn) === "battery" && (await eufy.getDevice(stationSn)).has("camera")) continue;
           let added = 0;
           for (const row of await eufy.getStationFaces(stationSn)) {
             const entry = rosterEntry(row);

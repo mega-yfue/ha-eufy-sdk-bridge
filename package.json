@@ -1,6 +1,6 @@
 {
   "name": "ha-eufy-sdk-bridge",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "description": "WebSocket + HTTP bridge exposing the eufy-sdk SDK to a frontend (Home Assistant, a web UI, anything), with go2rtc for live video.",
@@ -19,7 +19,7 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
-    "@mega-yfue/eufy-sdk": "0.8.0",
+    "@mega-yfue/eufy-sdk": "0.9.0",
     "mqtt": "5.16.1",
     "node-datachannel": "^0.33.4",
     "protobufjs": "8.8.1",

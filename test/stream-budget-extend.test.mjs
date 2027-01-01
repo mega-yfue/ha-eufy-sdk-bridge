@@ -44,7 +44,7 @@ async function setup({ env = {}, viewers = 1, describe, openReadable } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw", STREAM_PLACEHOLDER: "0", ...env });
   const state = createState();
   state.flags.ready = true;
-  const t = { consumers: [], opened: [], log: [], viewers };
+  const t = { consumers: [], opened: [], log: [], viewers, asked: [] };
   const ctx = {
     ...config,
     state,
@@ -54,7 +54,14 @@ async function setup({ env = {}, viewers = 1, describe, openReadable } = {}) {
     noteStreamOpened: () => {},
     noteStreamFailure: () => {},
     streamBackoffMs: () => 0,
-    go2rtcConsumerCount: viewers === null ? undefined : async () => t.viewers, // null: ask the real API
+    // null: ask the real API
+    go2rtcConsumerCount:
+      viewers === null
+        ? undefined
+        : async (name) => {
+            t.asked.push(name);
+            return t.viewers;
+          },
     streamClientFor: async () => ({
       getDevice: async () => ({
         describe,
@@ -74,9 +81,9 @@ async function setup({ env = {}, viewers = 1, describe, openReadable } = {}) {
   const server = http.createServer((req, res) => void createHttpHandler(ctx)(req, res));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
-  t.pull = () => {
+  t.pull = (path = "/stream/CAM1") => {
     const out = { bytes: 0 };
-    out.req = http.get({ host: "127.0.0.1", port, path: "/stream/CAM1" }, (res) => {
+    out.req = http.get({ host: "127.0.0.1", port, path }, (res) => {
       out.status = res.statusCode;
       res.on("data", (c) => (out.bytes += c.length));
     });
@@ -120,6 +127,22 @@ test("without a configured budget the extension is another SDK default budget", 
     const p = t.pull();
     await until(() => p.bytes > 0, "live bytes");
     assert.deepEqual(await budget(t), ["default"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("the budget asks go2rtc about the stream the request serves: <sn>, or <sn>_live for ?instant=0", async () => {
+  const t = await setup();
+  try {
+    const p = t.pull();
+    await until(() => p.bytes > 0, "live bytes");
+    await budget(t);
+    const rec = t.pull("/stream/CAM1?instant=0");
+    await until(() => rec.bytes > 0, "recorder live bytes");
+    t.consumers.shift(); // the next notice goes to the recorder's consumer
+    await budget(t);
+    assert.deepEqual(t.asked, ["CAM1", "CAM1_live"]);
   } finally {
     await t.close();
   }

@@ -3,17 +3,18 @@
 // camera, disconnecting is what stops it, so there's no "is it streaming" flag to drift. Returns the
 // request handler; server.mjs wraps it in http.createServer.
 // The routes themselves live in routes/; this module parses the URL once and dispatches.
-import { cameraView, requestedView, requestedOutputResolution } from "./camera-views.mjs";
+import { cameraView, requestedView, requestedOutputResolution, requestedInstant } from "./camera-views.mjs";
 import { json, html, statusPage } from "./http-util.mjs";
 import { createStreamClients } from "./routes/stream-clients.mjs";
 import { createTalkbackRoute } from "./routes/talkback.mjs";
 import { createSnapshotRoute } from "./routes/snapshot.mjs";
 import { createStoredMediaRoutes } from "./routes/stored-media.mjs";
 import { createStreamRoute } from "./routes/stream.mjs";
+import { createStationCalls } from "./station-calls.mjs";
 
 export function createHttpHandler(ctx) {
   const { cfg, SCHEMA_VERSION } = ctx;
-  const { openStreamClient, dropClient, deviceModel } = createStreamClients(ctx);
+  const { openStreamClient, dropClient, deviceModel, mustSignInFirst, usesControlClient } = createStreamClients(ctx);
   const { flags } = ctx.state;
   const { streaming, idleSuspended, activeStreams, lastPullAttempt, rtspLastActive } = ctx.state;
   // Every /stream request owns its own entry. Requests for one camera overlap briefly when ffmpeg
@@ -26,11 +27,19 @@ export function createHttpHandler(ctx) {
   // A failed session is never reused, but it is not dropped under a request still streaming on it:
   // such a lease is dropped once its last feed ends (see cleanup).
   const dropWhenIdle = new WeakSet();
+  // The live calls /stream and /snapshot hold open per station, capped by STATION_LIVE_CALL_MAX.
+  const stationCalls = createStationCalls({
+    max: cfg?.stationLiveCallMax,
+    stationOf: (sn) => ctx.eufy?.deviceState?.(sn)?.stationSn,
+  });
   // Created once here and handed to the routes that share it.
   const shared = {
+    stationCalls,
     openStreamClient,
     dropClient,
     deviceModel,
+    mustSignInFirst,
+    usesControlClient,
     streaming,
     idleSuspended,
     activeStreams,
@@ -41,7 +50,7 @@ export function createHttpHandler(ctx) {
     dropWhenIdle,
   };
   const talkback = createTalkbackRoute(ctx, shared);
-  const snapshot = createSnapshotRoute(ctx);
+  const snapshot = createSnapshotRoute(ctx, shared);
   const media = createStoredMediaRoutes(ctx);
   const stream = createStreamRoute(ctx, shared);
 
@@ -61,6 +70,10 @@ export function createHttpHandler(ctx) {
         streamIdleMs: cfg.streamIdleMs, // 0 = idle auto-off disabled
         pushConnected: flags.pushConnected, // FCM push channel — events (motion/doorbell/…) ride this
         pushIdleSec: flags.pushConnected ? 0 : Math.round((Date.now() - flags.pushSince) / 1000),
+        // Push data messages since boot, and seconds since the last (null before the first): a connected channel
+        // with 0 messages carries nothing; messages without events point at decoding instead (see `push undecoded:`).
+        pushMessages: flags.pushMessages ?? 0,
+        lastPushAgoSec: flags.lastPushAt ? Math.round((Date.now() - flags.lastPushAt) / 1000) : null,
         imageVault: flags.imageVault, // v8 "Last event" decode status; absent until a v8 cover is met
       });
     }
@@ -90,16 +103,18 @@ export function createHttpHandler(ctx) {
 
     let view = 0;
     let outputResolution;
+    let instant = true;
     if ((kind === "stream" || kind === "snapshot" || kind === "audio" || kind === "last-screen") && sn) {
       try {
         view = requestedView(url.searchParams);
         outputResolution = requestedOutputResolution(url.searchParams);
+        if (kind === "stream") instant = requestedInstant(url.searchParams);
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
     }
     const source = cameraView(sn, view, outputResolution);
-    const route = { url, kind, sn, view, outputResolution, source };
+    const route = { url, kind, sn, view, outputResolution, source, instant };
 
     if (kind === "snapshot" && sn) return snapshot(req, res, route);
     if (kind === "last-screen" && sn) return media.lastScreen(req, res, route);

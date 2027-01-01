@@ -34,6 +34,7 @@ export const FORWARDED_EVENTS = [
   "armingModeChanged",
   "alarm",
   "lockState",
+  "lockAlarm",
   "contactState",
   "batteryAlert",
   "ptzNotify",
@@ -71,6 +72,10 @@ export const STREAM_FAIL_BACKOFF_MAX_MS = 5 * 60_000; // cap on the exponential 
  * routes the SDK's raw per-frame ConsoleLogger (very noisy).
  */
 export function loadConfig(env = process.env) {
+  const motionHistoryValue = env.EUFY_MOTION_HISTORY_POLL_MS?.trim();
+  const interval = positiveInt(motionHistoryValue);
+  const motionHistoryPollMs = interval >= 30_000 && interval <= 2_147_483_647 ? interval : undefined;
+  const invalidMotionHistoryPollMs = !!motionHistoryValue && motionHistoryValue !== "0" && !motionHistoryPollMs;
   const cfg = {
     email: env.EUFY_EMAIL,
     password: env.EUFY_PASSWORD,
@@ -83,6 +88,9 @@ export function loadConfig(env = process.env) {
     // phone app under some conditions) presents the same identity and the two displace each other's
     // session / split push delivery. Set a unique value per bridge when you run more than one on an account.
     openudid: env.BRIDGE_OPENUDID || undefined,
+    // For push that connects but stays silent (see legacy-push.mjs). The code is that sign-in's 2FA code.
+    legacyPush: truthy(env.EUFY_LEGACY_PUSH),
+    legacyPushCode: env.EUFY_LEGACY_PUSH_CODE?.trim() || undefined,
     go2rtcConfig: env.GO2RTC_CONFIG || "./go2rtc.yaml",
     // Toggle for the bundled go2rtc process. Useful when running go2rtc as a separate container/service
     // instead of the one bundled here. Default ON to match existing behavior; set GO2RTC_ENABLE=0 to skip
@@ -140,6 +148,11 @@ export function loadConfig(env = process.env) {
     // Home Assistant's go2rtc, which waits a fixed 5 s for the RTSP DESCRIBE reply. Default on; 0 disables.
     streamInstantStart: env.STREAM_INSTANT_START == null ? true : truthy(env.STREAM_INSTANT_START),
     streamPrimerMs: positiveInt(env.STREAM_PRIMER_MS) ?? 500,
+    // A kept keyframe older than this (by its file's mtime) is not used to answer /stream at once: it would
+    // show a scene from days ago. The request then starts as if none were kept (the stand-in picture, or
+    // waiting for live video). Default 24 h; 0 = no limit.
+    streamPrimerMaxAgeMs:
+      env.STREAM_PRIMER_MAX_AGE_MS?.trim() === "0" ? 0 : (positiveInt(env.STREAM_PRIMER_MAX_AGE_MS) ?? 86_400_000),
     // A camera with no kept keyframe yet (never watched through this bridge) starts with a stand-in picture
     // instead (stream-placeholder.mjs), so its first live view does not time out either. Default on; 0 = off.
     streamPlaceholder: env.STREAM_PLACEHOLDER == null ? true : truthy(env.STREAM_PLACEHOLDER),
@@ -152,6 +165,15 @@ export function loadConfig(env = process.env) {
     // the consumer keeps watching the kept picture meanwhile. Default 90s; 1 = attempts only.
     streamOpenBudgetMs: positiveInt(env.STREAM_OPEN_BUDGET_MS) ?? 90_000,
     streamOpenRetryPauseMs: positiveInt(env.STREAM_OPEN_RETRY_PAUSE_MS) ?? 1000, // between budget retries
+    // The most live calls the bridge holds open to one station (an NVR or HomeBase) at once: /stream and /audio
+    // feeds, and /snapshot live bursts. Such a station serves only a few (a T8N00 four); past that its calls fail
+    // or decode corrupted. At the cap a /snapshot answers from disk, and a /stream waits STATION_LIVE_CALL_WAIT_MS
+    // for a slot, then 503s (see station-calls.mjs). Default 0 = no cap.
+    stationLiveCallMax: positiveInt(env.STATION_LIVE_CALL_MAX) ?? 0,
+    // How long a /stream at the cap waits for a slot. Short: the consumer waits only 5 s for DESCRIBE, and the
+    // primer that answers it starts after the wait. Default 2 s; 0 = refuse at once.
+    stationLiveCallWaitMs:
+      env.STATION_LIVE_CALL_WAIT_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_LIVE_CALL_WAIT_MS) ?? 2000),
     // Cameras whose live feed go2rtc converts to H.264 instead of passing through, by serial. For an
     // H.265 camera (a SoloCam S340; a camera with "High compression encoding" on) watched where H.265
     // does not play: over WebRTC, desktop Chrome receives the stream and decodes no frame, and a Raspberry
@@ -170,6 +192,9 @@ export function loadConfig(env = process.env) {
     // Unset or empty: 1280, so a launcher that exports the variable empty gets the default too. Positive
     // whole pixels; anything else (0) keeps the camera's own size.
     transcodeWidth: positiveInt(env.TRANSCODE_WIDTH || 1280),
+    // The bitrate cap of a converted feed, in kbit/s (ffmpeg's -maxrate; the buffer is two thirds of it).
+    // Unset, empty or not a positive whole number: 1500, near what the cameras send themselves.
+    transcodeMaxrateKbps: positiveInt(env.TRANSCODE_MAXRATE_KBPS) ?? 1500,
     // How long after the push /clip waits before downloading a HomeBase 2 recording, so the station has
     // finished writing it. Set it at least to the camera's clip length. Default 30s.
     clipSettleMs: env.CLIP_SETTLE_MS != null ? Number(env.CLIP_SETTLE_MS) : 30_000,
@@ -191,6 +216,8 @@ export function loadConfig(env = process.env) {
     // the read off, and a HomeBase 3 then declares no storage properties.
     stationStoragePollMs:
       env.STATION_STORAGE_POLL_MS?.trim() === "0" ? 0 : (positiveInt(env.STATION_STORAGE_POLL_MS) ?? 1_800_000),
+    // T8910 motion history recovery, opt-in. Avoid monopolising the shared P2P database lock.
+    motionHistoryPollMs,
     // Event pre-warm: the SDK can speculatively open a camera's P2P session on a high-intent event
     // (doorbell/person/pet/package) so a following live view starts instantly. OFF by default here — it
     // holds a battery camera's radio open for ~28s per event. Set BRIDGE_PREWARM=1 to pre-warm on the four
@@ -210,6 +237,8 @@ export function loadConfig(env = process.env) {
     // carry no person_id). Confirmed on HomeBase 3 (trigger_type 2=motion, 4=person); HB2's values are
     // unverified, so this is OFF by default. See bridge #35.
     personFromRecord: truthy(env.EUFY_PERSON_FROM_RECORD),
+    // Offer `device.personHistory`: the names a station recognised in its recordings, to every client.
+    nvrPersonHistory: truthy(env.EUFY_NVR_PERSON_HISTORY),
     // The owner's Local Advanced Encryption (vault) password. Lets a v8 (`v8_eufysecurity:`) "Last event"
     // cover be decoded with the account's vault key. Unset → v8 covers stay undecoded. Never logged.
     vaultPassword: env.EUFY_VAULT_PASSWORD || undefined,
@@ -240,6 +269,7 @@ export function loadConfig(env = process.env) {
   // pushStore the SDK falls back to MemoryFcmStore and re-registers a fresh token on every restart —
   // wasted work, and it's what makes a same-identity collision bite rather than self-correct (issue #30).
   cfg.pushSession = path.join(path.dirname(cfg.session), ".eufy-fcm.json");
+  cfg.legacyPushSession = path.join(path.dirname(cfg.session), ".eufy-legacy.json");
   // This install's stable identity (see bridge-id.mjs), in the same data dir.
   cfg.bridgeIdFile = path.join(path.dirname(cfg.session), ".bridge-id");
 
@@ -262,6 +292,7 @@ export function loadConfig(env = process.env) {
 
   return {
     cfg,
+    invalidMotionHistoryPollMs,
     SCHEMA_VERSION,
     DEBUG,
     DEBUG_P2P,

@@ -66,6 +66,24 @@ test("video without audio is a camera with no microphone feed: refused after qui
   assert.equal(h.stops, 1);
 });
 
+test("primed: once video flows, the wait for audio lasts as long as the video", async () => {
+  const h = fakeHandle();
+  const opening = openAdts(h, { quietMs: 10, timeoutMs: 30, primed: true });
+  h.emit("video", {});
+  await new Promise((r) => setTimeout(r, 60));
+  h.emit("audio", aac(FIRST));
+  const out = await opening;
+  h.emit("stop");
+  assert.equal(await drain(out), FIRST);
+
+  const never = fakeHandle();
+  const silent = openAdts(never, { quietMs: 10, timeoutMs: 30, primed: true });
+  never.emit("video", {});
+  never.emit("stop");
+  await assert.rejects(silent, isNoLiveAudio);
+  assert.equal(never.stops, 1);
+});
+
 test("nothing at all within timeoutMs is refused too", async () => {
   const h = fakeHandle();
   await assert.rejects(openAdts(h, { quietMs: 5000, timeoutMs: 20 }), isNoLiveAudio);

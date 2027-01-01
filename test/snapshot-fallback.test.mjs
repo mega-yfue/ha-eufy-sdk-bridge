@@ -352,3 +352,26 @@ test("snapshot: a newer event thumbnail wins over an older live picture", async 
   const out = await get(handler);
   assert.deepEqual(out.body, JPEG);
 });
+
+// A scheduled `?mode=live` request (#192) refreshes the still that stored fetches serve in between, without a
+// live burst on every refresh; a mains camera's burst on an ordinary refresh is not written each time.
+test("a mode=live primary picture is kept on disk; an ordinary refresh's burst is not", async () => {
+  const { handler, dir } = setup({ live: "ok", battery: false });
+  const file = path.join(dir, "last-live-CAM1.jpg");
+  await get(handler, "/snapshot/CAM1");
+  assert.equal(fs.existsSync(file), false);
+  const live = await get(handler, "/snapshot/CAM1?mode=live");
+  assert.equal(live.code, 200);
+  assert.equal(fs.readFileSync(file, "utf8"), "LIVE");
+});
+
+test("a kept mode=live picture is what a later stored fetch serves", async () => {
+  const { handler, dir, calls } = setup({ live: "ok", stored: "throw" });
+  fs.utimesSync(path.join(dir, "last-event-CAM1.jpg"), new Date(0), new Date(0));
+  await get(handler, "/snapshot/CAM1?mode=live");
+  const before = calls.live;
+  const stored = await get(handler, "/snapshot/CAM1?mode=stored");
+  assert.equal(stored.code, 200);
+  assert.equal(calls.live, before);
+  assert.equal(String(stored.body), "LIVE");
+});

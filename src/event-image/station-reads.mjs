@@ -8,8 +8,8 @@ import { createStationSilenceGuard } from "../station-silence.mjs";
 import { sleep } from "./shared.mjs";
 
 // A station that has answered the direct read and then leaves this many in a row unanswered, on a session
-// that still reports itself connected, has its P2P session reopened; if it stays silent for as many again,
-// the bridge exits for a clean restart (see station-silence.mjs). Env-tunable, 0 disables.
+// that still reports itself connected, has its P2P session reopened, and again at growing intervals while it
+// stays silent (see station-silence.mjs). Env-tunable, 0 disables.
 const SILENT_READS = Number(process.env.EVENT_IMAGE_SILENT_READS ?? 3);
 // A station that has never answered the direct read and leaves DIRECT_READ_MAX_UNANSWERED of them in a row
 // unanswered (a HomeBase 2 answers none) is asked latest-info without the direct read first, which saves the
@@ -140,6 +140,9 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
   const latestInfoAskedAt = new Map();
   const LATEST_INFO_MAX_SILENT = 3;
   const LATEST_INFO_RETRY_MS = Number(process.env.EVENT_IMAGE_LATEST_INFO_RETRY_MS) || 10 * 60_000;
+  // Per device, the greatest recordTime() of any record a read has returned, with or without a crop. A
+  // latest-info entry carries no record_id or start_time (recordTime 0) and is not counted.
+  const newestRecordTs = new Map();
 
   const silenceGuard = createStationSilenceGuard({
     threshold: Number.isFinite(SILENT_READS) ? SILENT_READS : 3,
@@ -148,7 +151,6 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
       await eufy.connectStation(stationSn);
       console.log(`[bridge] station ${stationSn} connection reopened`);
     },
-    restart: () => process.exit(1),
     log: (message) => console.error(message),
   });
 
@@ -177,14 +179,17 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     let chunk = "";
     const onChunk = ({ text }) => (chunk += text);
     session.on("dbChunk", onChunk);
-    latestInfoAskedAt.set(stationSn, Date.now());
-    session.queryDatabase("history_record_info", { accountId, innerCmd: 10013, channel: 0 });
     let obj;
-    for (let i = 0; i < 20 && !Array.isArray(obj?.data); i++) {
-      await sleep(200);
-      obj = firstJsonObject(chunk);
+    try {
+      latestInfoAskedAt.set(stationSn, Date.now());
+      session.queryDatabase("history_record_info", { accountId, innerCmd: 10013, channel: 0 });
+      for (let i = 0; i < 20 && !Array.isArray(obj?.data); i++) {
+        await sleep(200);
+        obj = firstJsonObject(chunk);
+      }
+    } finally {
+      session.off?.("dbChunk", onChunk);
     }
-    session.off?.("dbChunk", onChunk);
 
     const entries = Array.isArray(obj?.data) ? obj.data : undefined;
     if (!entries) {
@@ -249,34 +254,37 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     const send = () =>
       session.isConnected &&
       session.queryDatabase("history_record_info", { accountId, innerCmd: 10000, query: HISTORY_TABLE_QUERY });
-    send();
-    // The resend can land after this read has finished and the caller has released the DB lock, while the
-    // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
-    // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
-    // resend that still collides is dropped: it only repeats a read that is already in flight.
-    const resend = setTimeout(() => {
-      try {
-        send();
-      } catch (err) {
-        ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
-      }
-    }, 1500);
+    let parsed, resend;
+    try {
+      send();
+      // The resend can land after this read has finished and the caller has released the DB lock, while the
+      // next read holds the station. `queryDatabase` then throws "already reading a table", and a throw in a
+      // timer callback is uncaught and exits the process. So the timer is cleared when the poll ends, and a
+      // resend that still collides is dropped: it only repeats a read that is already in flight.
+      resend = setTimeout(() => {
+        try {
+          send();
+        } catch (err) {
+          ctx.dbg?.(`history query resend to ${stationSn ?? "station"} skipped: ${err?.message ?? err}`);
+        }
+      }, 1500);
 
-    // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
-    // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
-    // returned nothing → "no local cover found" even though the cover existed. Exit as soon as we have a
-    // parseable object carrying `data[]`; give it up to ~14s (the resend lands at 1.5s).
-    let parsed;
-    for (let i = 0; i < 70; i++) {
-      await sleep(200);
-      const obj = firstJsonObject(chunk);
-      if (obj && Array.isArray(obj.data) && obj.data.length) {
-        parsed = obj;
-        break;
+      // Poll for a FULLY-reassembled response rather than parsing once after a fixed wait: the direct read
+      // can span many datagrams, and a fixed 6s window frequently closed mid-reassembly → `firstJsonObject`
+      // returned nothing → "no local cover found" even though the cover existed. Exit as soon as we have a
+      // parseable object carrying `data[]`; give it up to ~14s (the resend lands at 1.5s).
+      for (let i = 0; i < 70; i++) {
+        await sleep(200);
+        const obj = firstJsonObject(chunk);
+        if (obj && Array.isArray(obj.data) && obj.data.length) {
+          parsed = obj;
+          break;
+        }
       }
+    } finally {
+      clearTimeout(resend);
+      session.off?.("dbChunk", onChunk);
     }
-    clearTimeout(resend);
-    session.off?.("dbChunk", onChunk);
 
     let records = parsed?.data ?? firstJsonObject(chunk)?.data ?? [];
     let received = `raw ${chunk.length}B received`;
@@ -318,7 +326,16 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     if (chunk.length || (session.isConnected && !ctx.state.streaming?.size)) {
       await silenceGuard.noteRead(stationSn, { answered: chunk.length > 0, answeredBefore });
     }
-    return { ...coversOf(records), answered, notTaken };
+    const result = coversOf(records);
+    for (const [dsn, { maxTs }] of result.seen) {
+      if (maxTs > (newestRecordTs.get(dsn) ?? 0)) newestRecordTs.set(dsn, maxTs);
+    }
+    return { ...result, answered, notTaken };
+  }
+
+  /** The greatest recordTime() read so far for a device's records, or 0 when none has been read. */
+  function newestKnownRecord(sn) {
+    return newestRecordTs.get(sn) ?? 0;
   }
 
   /** {@link queryStationCovers} for a station whose direct read is skipped: latest-info alone, when due. */
@@ -363,5 +380,5 @@ export function createStationReads(ctx, { withDbLock, stationSessions, accountId
     });
   }
 
-  return { queryStationCovers, noteFetched, latestTriggerType };
+  return { queryStationCovers, noteFetched, latestTriggerType, newestKnownRecord };
 }
