@@ -28,6 +28,7 @@ drift out of sync.
 
 Camera summaries advertise SDK-supported optical views and their stream, snapshot and go2rtc source
 identifiers. A secondary optic uses `?view=<view>` on the HTTP endpoints; the primary URLs stay unchanged.
+A multi-lens camera on a T8N00 also has `?view=all`, its lenses in one picture.
 See [optical views](./docs/ws-protocol.md#optical-views) for selection, older-SDK behavior and per-view stills.
 
 Camera discovery is reconciled with the bundled go2rtc every 30 seconds. A camera learned after login

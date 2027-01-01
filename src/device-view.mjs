@@ -61,7 +61,7 @@ export function createDeviceView(ctx) {
     // update a host already polls. False until both primers can answer DESCRIBE at once.
     const views = isCamera
       ? await Promise.all(
-          cameraViews(dev.camera?.()).map(async (view) => ({
+          cameraViews(dev).map(async (view) => ({
             ...cameraViewOutputs(m.sn, view, dev.camera?.()),
             lastScreen: `/last-screen/${m.sn}${view === 0 ? "" : `?view=${view}`}`,
             restreamAudio: await restreamAudioForView(ctx.cfg, ctx.eventImageDir, m.sn, view, m.model),

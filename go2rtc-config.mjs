@@ -148,12 +148,12 @@ export async function rememberConfiguredStreams(cfg, streams) {
   await writeFile(cfg.go2rtcConfig, stringify(config, { lineWidth: 0 }), "utf8");
 }
 
-/** Source names belonging to one device: its default or numbered optical views, and its recorder stream. */
+/** Source names belonging to one device: its default, numbered and combined views, and its recorder stream. */
 export function isDeviceStream(name, sn) {
   return (
     name === sn ||
     name === recorderStreamId(sn) ||
-    (name.startsWith(sn) && /^_view_(0|[1-9]\d*)$/.test(name.slice(sn.length)))
+    (name.startsWith(sn) && /^_view_(all|0|[1-9]\d*)$/.test(name.slice(sn.length)))
   );
 }
 

@@ -21,7 +21,7 @@ import {
   describeAdtsFormat,
 } from "../audio-primer.mjs";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews, liveViewOptions, recorderStreamId } from "../camera-views.mjs";
+import { COMBINED_VIEW, cameraViews, liveViewOptions, recorderStreamId, viewOutputs } from "../camera-views.mjs";
 import { json, isUnreachable, firstChunk } from "../http-util.mjs";
 
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
@@ -295,7 +295,8 @@ export function createStreamRoute(ctx, shared) {
         const stamped =
           !outputResolution &&
           dev.stationSn?.startsWith("T8N00") &&
-          ((desc?.model === "T8E00" && view < 2) || (["T8P00", "T8P10"].includes(desc?.model) && view === 0)) &&
+          ((desc?.model === "T8E00" && (view < 2 || view === COMBINED_VIEW)) ||
+            (["T8P00", "T8P10"].includes(desc?.model) && view === 0)) &&
           client.powerTierOf?.(sn) === "wired";
         const clock = stamped && restreamCarriesLiveAudio(cfg, sn) ? liveClock(source.id) : undefined;
         const onAudioEnd = (filledMs) => {
@@ -314,9 +315,9 @@ export function createStreamRoute(ctx, shared) {
                 ...(onFirstAudio ? { onFirstAudio } : {}),
               });
         if (!openFeed) return fail(404, { error: `no live ${kind === "audio" ? "audio" : "video"} on this device` });
-        const views = cameraViews(cam);
+        const views = cameraViews(dev);
         if (!views.includes(view)) return fail(404, { error: "unsupported camera view", view });
-        if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+        if (outputResolution && !viewOutputs(view, cam).includes(outputResolution))
           return fail(404, { error: "unsupported output resolution" });
         if (gone) return stopPrimer?.(); // don't wake the camera for a viewer that already left
         // The battery budget only takes effect when this call opens the session, which it does: the stream

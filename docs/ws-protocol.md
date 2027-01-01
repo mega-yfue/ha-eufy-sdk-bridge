@@ -480,8 +480,8 @@ Returns the URLs for a camera's live video. **Does not open the camera** — con
 what starts it; disconnecting stops it. _(Requires auth.)_ The host is `BRIDGE_SELF_HOST` and the RTSP
 port is `GO2RTC_RTSP_PORT` (default `8554`), the port the bundled go2rtc listens on.
 
-An optional integer `view` selects an SDK-advertised optical view. An unsupported view or a value of
-another type is refused. Omission retains the existing primary source and URLs. Selection opens no media.
+An optional `view` (an integer, or `"all"`) selects an advertised view. An unsupported view or any other
+value is refused. Omission retains the existing primary source and URLs. Selection opens no media.
 
 ```jsonc
 // →
@@ -693,16 +693,22 @@ The bridge does not infer views from camera models, lens names or station topolo
 }
 ```
 
+A camera with several lenses attached to a T8N00 has one more entry, `"view": "all"`: every lens in one
+picture, which the NVR composes itself (an S4: 1920x2160, one lens above the other). Its source is
+`<sn>_view_all`, its paths use `?view=all`, and it has no `outputs`. No other camera advertises it. It is
+one live call, like a single lens. While one view of a camera is live, the SDK currently gives a second
+view of that camera the running picture (mega-yfue/eufy-sdk#960).
+
 Each view also carries `restreamAudio` (boolean). The device-level field is view 0's value. See
 [`restreamAudio`](#restreamaudio).
 
 `id` names the generated go2rtc source, also used as the RTSP path. View 0 keeps the camera serial and
 the existing endpoints. Additional sources use `<sn>_view_<view>`; the HTTP stream and snapshot paths
-select that view with `?view=<view>`. HTTP accepts one canonical non-negative safe integer selector,
+select that view with `?view=<view>`. HTTP accepts one canonical non-negative safe integer or `all`,
 answers 400 for malformed/repeated selectors, and 404 for views the current SDK does not advertise.
 When the SDK lists several lenses, both the primary URL and `?view=0` select lens 0 explicitly.
 This applies to live streams, fresh snapshots and `screen.take`. Omitting the selector at the SDK
-boundary can request the combined lens page. A single primary view keeps its default SDK call.
+boundary requests the combined lens page, which the bridge does only for `?view=all`. A single primary view keeps its default SDK call.
 Each stream releases only its own consumer.
 The existing `streaming` summary, `streamState` events and battery-idle policy remain per physical device.
 
@@ -719,7 +725,7 @@ and implements them; registration alone does not establish hardware support for 
 ### Endpoint reference
 
 Each advertised optical view also carries `lastScreen`, for example
-`/last-screen/<sn>?view=1`. `screen.take` accepts the same optional integer `view`;
+`/last-screen/<sn>?view=1`. `screen.take` accepts the same optional `view`;
 it captures only that advertised optic and updates its own retained picture.
 `lastScreenUpdated` includes `view` for non-primary optics. Omission still means
 view 0, preserving the existing primary URL, command, cache and event shape.
@@ -761,7 +767,7 @@ live bursts; requests that share one camera's live source share one call. At the
 
 Unset (`0`, the default), nothing is capped.
 
-On wired T8E00 (views 0 and 1), T8P00 and T8P10 (view 0) cameras attached to a T8N00, the bridge spaces
+On wired T8E00 (views 0, 1 and `all`), T8P00 and T8P10 (view 0) cameras attached to a T8N00, the bridge spaces
 bursts using the camera timestamps, because a large keyframe holds up the sound and the picture behind it:
 
 - With live audio, `/stream` and `/audio` send every frame at its camera time plus 400 ms, on one common

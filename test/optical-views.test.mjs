@@ -17,18 +17,22 @@ process.env.BRIDGE_STREAM_CONSUMER_LOG_MS = "0";
 const { createHttpHandler } = await import("../src/http-routes.mjs");
 const SN = "T8000P0000000001";
 const HUB = "T8000P0000000000";
+const NVR = "T8N00P0000000000";
 
 /** SDK boundary fixture retains product, category, owner name, parent channel and capabilities. */
-async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveOnly = false, outputs = [] } = {}) {
+async function setup(
+  t,
+  { views = [0, 1], legacy = false, model = "T8E00", liveOnly = false, outputs = [], stationSn = HUB } = {},
+) {
   const record = {
     sn: SN,
     model,
     name: "Synthetic garden PoE Cam S4",
     category: "eufy_security",
     deviceClass: "other",
-    stationSn: HUB,
+    stationSn,
     channel: 3,
-    raw: { parent_sn: HUB, device_channel: 3, device_model: model, device_name: "Synthetic garden PoE Cam S4" },
+    raw: { parent_sn: stationSn, device_channel: 3, device_model: model, device_name: "Synthetic garden PoE Cam S4" },
   };
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-optics-"));
   const state = createState();
@@ -68,6 +72,7 @@ async function setup(t, { views = [0, 1], legacy = false, model = "T8E00", liveO
     };
   }
   const device = {
+    stationSn,
     describe: () => ({
       ...record,
       codec: "camera",
@@ -488,5 +493,63 @@ test("a camera's summary offers person history when opted in and its station say
     const single = (await h.ws("device.state")).device;
     assert.equal(listed.personHistory, offered, `list: ${enabled} ${faces}`);
     assert.equal(single.personHistory, offered, `state: ${enabled} ${faces}`);
+  }
+});
+
+test("a multi-lens camera on a T8N00 also advertises its lenses in one picture", async (t) => {
+  const h = await setup(t, { stationSn: NVR, outputs: ["1080p"] });
+  const devices = (await h.ws("devices.list")).devices;
+  assert.deepEqual(
+    devices[0].views.map((v) => v.view),
+    [0, 1, "all"],
+  );
+  assert.deepEqual(devices[0].views[2], {
+    view: "all",
+    id: `${SN}_view_all`,
+    stream: `/stream/${SN}?view=all`,
+    snapshot: `/snapshot/${SN}?view=all`,
+    lastScreen: `/last-screen/${SN}?view=all`,
+    restreamAudio: false,
+  });
+  const file = path.join(h.dir, "go2rtc.yaml");
+  await writeGo2rtcConfig({ go2rtcConfig: file, selfHost: "127.0.0.1", port: 3000 }, devices);
+  assert.ok((await fs.readFile(file, "utf8")).includes(`${SN}_view_all:\n    - ffmpeg:http://127.0.0.1:3000/stream/`));
+  assert.equal((await h.ws("stream.start", { view: "all" })).path, `/stream/${SN}?view=all`);
+  assert.equal((await h.ws("stream.start", { view: "all", outputResolution: "1080p" })).ok, false);
+});
+
+test("only the combined view leaves the lens out of the SDK call", async (t) => {
+  const h = await setup(t, { stationSn: NVR });
+  for (const query of ["", "?view=1", "?view=all"]) await (await h.pull(query)).reader.cancel();
+  assert.deepEqual(h.calls.opens[0].opts, { batteryBudgetMs: 12345, view: 0 });
+  assert.deepEqual(h.calls.opens[1].opts, { batteryBudgetMs: 12345, view: 1 });
+  assert.deepEqual(h.calls.opens[2].opts, { batteryBudgetMs: 12345 });
+  await h.ws("screen.take", { view: "all" });
+  await (await fetch(`${h.base}/snapshot/${SN}?view=all&mode=live`)).body.cancel();
+  assert.deepEqual(h.calls.snapshots, [undefined, undefined]);
+  const kept = await fetch(`${h.base}/last-screen/${SN}?view=all`);
+  assert.equal(kept.status, 200);
+  await kept.body.cancel();
+  assert.equal((await fetch(`${h.base}/last-screen/${SN}`)).status, 404);
+  assert.ok(h.calls.events.some((e) => e.event === "lastScreenUpdated" && e.view === "all"));
+});
+
+test("a single-lens camera or another station has no combined view", async (t) => {
+  for (const opts of [
+    { stationSn: NVR, views: [0], model: "T8P00" },
+    { stationSn: NVR, legacy: true },
+    { stationSn: HUB },
+  ]) {
+    const h = await setup(t, opts);
+    const { views } = (await h.ws("device.state")).device;
+    assert.ok(!views.some((v) => v.view === "all"));
+    for (const route of ["stream", "snapshot"]) {
+      const response = await fetch(`${h.base}/${route}/${SN}?view=all`);
+      await response.body.cancel();
+      assert.equal(response.status, 404, route);
+    }
+    assert.equal((await h.ws("screen.take", { view: "all" })).ok, false);
+    assert.equal(h.calls.opens.length, 0);
+    assert.equal(h.calls.snapshots.length, 0);
   }
 });
