@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LoginStatus } from "@mega-yfue/eufy-sdk";
+import { createAuth } from "../src/auth.mjs";
 import { createState } from "../src/state.mjs";
 import { createWatchdog } from "../src/watchdog.mjs";
 
@@ -61,4 +62,27 @@ test("a sustained explicit push disconnect still triggers recovery", async (t) =
   assert.deepEqual(calls, ["disconnect", "login", ["applyLogin", LoginStatus.Ok], ["setPollInterval", 600_000]]);
   assert.equal(state.flags.pushSince, now);
   assert.equal(state.flags.recovering, false);
+});
+
+test("push that is down because the user has yet to enter a 2FA code or captcha is left alone", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  const { calls, ctx, state } = watchdogFixture();
+  ctx.signInPending = createAuth(ctx).signInPending;
+  state.flags.sessionLost = true;
+  state.flags.pushConnected = false;
+  state.flags.pushSince = now;
+  now += 60 * 60_000;
+
+  for (const status of [LoginStatus.TwoFactor, LoginStatus.Captcha]) {
+    state.flags.lastLogin = { status };
+    await ctx.watchdogTick();
+    assert.deepEqual(calls, [], `${status}: no login, which would have eufy send another code`);
+  }
+
+  state.flags.lastLogin = { status: LoginStatus.Ok }; // the session was lost, but nothing waits for the user
+  await ctx.watchdogTick();
+  assert.ok(calls.includes("login"));
 });

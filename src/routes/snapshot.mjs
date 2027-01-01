@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { onBatteryPower } from "../power.mjs";
-import { cameraViews, cameraView } from "../camera-views.mjs";
+import { cameraViews, liveViewOptions, cameraView, viewOutputs } from "../camera-views.mjs";
 import { json } from "../http-util.mjs";
 
-export function createSnapshotRoute(ctx) {
+export function createSnapshotRoute(ctx, { stationCalls, usesControlClient } = {}) {
   const { cfg, eufy, eventImageDir } = ctx;
   // A current still: a fresh live burst, falling back to the retained push thumbnail, and finally to
   // the copy /event-image persisted on disk. That last step matters on accounts whose pushes carry no
@@ -75,8 +75,9 @@ export function createSnapshotRoute(ctx) {
       const device = await eufy.getDevice(sn);
       const cam = device.camera?.();
       if (!cam) return json(res, 404, { error: "no camera on this device" });
-      if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
-      if (outputResolution && !cam?.outputResolutions?.().includes(outputResolution))
+      const views = cameraViews(device);
+      if (!views.includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+      if (outputResolution && !viewOutputs(view, cam).includes(outputResolution))
         return json(res, 404, { error: "unsupported output resolution" });
       // A battery camera pays a radio wake for every still; a mains one does not. Same test the idle
       // watcher uses (see power.mjs), so "which cameras are expensive" is decided in one way.
@@ -107,18 +108,34 @@ export function createSnapshotRoute(ctx) {
           why = "live burst disabled (SNAPSHOT_LIVE=0)";
         }
       }
+      // STATION_LIVE_CALL_MAX: a live burst is a call of its own (it runs on the control client, not on the
+      // camera's stream client), so it counts. A camera that streams on the control client too (see
+      // stream-clients.mjs) shares the running live source with a burst, so it shares the stream's slot.
+      let releaseCall;
+      if (wantLive && stationCalls) {
+        releaseCall = stationCalls.tryAcquire(sn, `${usesControlClient?.(sn) ? "live" : "still"}:${source.id}`);
+        if (!releaseCall) {
+          const { station, open, max } = stationCalls.usage(sn);
+          wantLive = false;
+          why = `station ${station} is at its live-call cap (${open}/${max} open, STATION_LIVE_CALL_MAX) — no live burst`;
+        }
+      }
       let jpeg;
+      let fromLive = false;
       if (wantLive) {
         try {
           ({ jpeg } = await cam.snapshotLive(
-            view === 0 && !outputResolution ? undefined : { view, ...(outputResolution ? { outputResolution } : {}) },
+            outputResolution ? { view, outputResolution } : liveViewOptions(views, view),
           ));
+          fromLive = Boolean(jpeg);
           if (!jpeg) {
             if (snapshotMode === "live") why = "live burst produced no usable image";
             else if (snapshotMode === "auto") why = "mode=auto live burst produced no usable image";
           }
         } catch (e) {
           why = `live burst failed: ${e?.message ?? e}`;
+        } finally {
+          releaseCall?.();
         }
       } else if (await servePersisted(why)) {
         // No live burst wanted, and the disk copy holds the same picture the retained thumbnail would:
@@ -135,7 +152,10 @@ export function createSnapshotRoute(ctx) {
         }
       }
       if (jpeg) {
-        if (view !== 0) {
+        // A secondary optic's picture is always kept. A primary one from a live burst is kept when the caller asked
+        // for one (mode=live), so a scheduled live request refreshes the still every stored fetch serves in between;
+        // a burst taken on every refresh of a mains camera is not written each time.
+        if (view !== 0 || (fromLive && snapshotMode === "live")) {
           await fs.promises.writeFile(candidates[0].file, jpeg).catch(() => {});
         }
         res.writeHead(200, { "content-type": "image/jpeg", "content-length": jpeg.length });

@@ -4,7 +4,7 @@
 // kicked off after `ready` so they don't hold up serving.
 import { spawn } from "node:child_process";
 import { writeGo2rtcConfig } from "../go2rtc-config.mjs";
-import { pushFieldSummary } from "./push-trace.mjs";
+import { createUndecodedPushTrace, notePushMessage, pushFieldSummary, pushObjectsShape } from "./push-trace.mjs";
 import { createArmingConfirm } from "./arming-confirm.mjs";
 import { RECORD_TRIGGER_PERSON } from "./config.mjs";
 import { withArmingMode } from "./arming-mode.mjs";
@@ -88,8 +88,16 @@ export function createBoot(ctx, spawnProcess = spawn) {
         eufy.on("p2pConnect", (sn) => dbg(`p2pConnect station=${sn}`));
         eufy.on("p2pClose", (sn) => dbg(`p2pClose station=${sn}`));
         eufy.on("commandAck", (info) => dbg(`commandAck ${JSON.stringify(info)}`));
-        eufy.on("push", (ev) => dbg(pushFieldSummary(ev)));
+        eufy.on("push", (ev) => {
+          dbg(pushFieldSummary(ev));
+          const objects = pushObjectsShape(ev);
+          if (objects) dbg(objects);
+        });
+        const undecoded = createUndecodedPushTrace(dbg);
+        eufy.on("pushRaw", (raw) => undecoded.onRaw(raw));
+        eufy.on("push", () => undecoded.onPush());
       }
+      eufy.on("pushRaw", () => notePushMessage(flags));
       eufy.on("push", (ev) => {
         ctx.noteActivity?.(ev?.deviceSn); // a push = the device is alive right now (cloud lastSeen may lie)
         ctx.noteRecording?.(ev); // the recording a detection named, for /clip
@@ -97,6 +105,14 @@ export function createBoot(ctx, spawnProcess = spawn) {
       // A command ack = the device/station answered the bridge, so it is reachable. The ack info carries
       // the acked device's serial as `sn` (ff09/mqtt-dp/aiot routers all stamp it); skip if absent.
       eufy.on("commandAck", (info) => ctx.noteActivity?.(info?.sn));
+      // Reachability inputs that change without local activity: a station session opening or closing (re-read
+      // on the next turn, after the SDK has updated its session map), a cloud report, an explicit availability
+      // observation. Each re-check reads held state only (availability.mjs).
+      const checkAllSoon = () => setImmediate(() => ctx.checkAllAvailability?.());
+      eufy.on("p2pConnect", checkAllSoon);
+      eufy.on("p2pClose", checkAllSoon);
+      eufy.on("deviceState", (s) => ctx.checkAvailability?.(s?.sn));
+      eufy.on("availability", (o) => ctx.checkAvailability?.(o?.entity?.sn));
       const registryError = (error) => console.error(`[bridge] go2rtc registry: ${error.message}`);
       eufy.on("deviceAdded", (device) => {
         void ctx.rememberGo2rtcDevice?.(device?.sn).catch(registryError);
@@ -104,6 +120,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
       // The SDK emits removal only after a complete account poll; discovery subsets are preserved.
       eufy.on("deviceRemoved", (device) => {
         void ctx.forgetGo2rtcDevice?.(device?.sn).catch(registryError);
+        ctx.forgetAvailability?.(device?.sn);
       });
       // A guard-mode write the station never confirmed is re-sent (see arming-confirm.mjs).
       ctx.armingConfirm = createArmingConfirm({ eufy, log: (l) => console.log(`[bridge] ${l}`) });
@@ -127,6 +144,10 @@ export function createBoot(ctx, spawnProcess = spawn) {
       for (const e of FORWARDED_EVENTS)
         eufy.on(e, (payload) => {
           ctx.noteActivity?.(payload?.deviceSn); // any inbound event = the device is alive right now
+          if (e === "motion" && ctx.forwardMotionPush?.(payload) === false) {
+            ctx.eventLog(`push in: motion sn=…${payload.deviceSn.slice(-4)} → suppressed (matched local history)`);
+            return;
+          }
           const detection = DETECTION_EVENTS.has(e);
           if (e === "personDetected" && payload?.deviceSn) recentPerson.set(payload.deviceSn, Date.now());
           if (detection) {
@@ -168,7 +189,12 @@ export function createBoot(ctx, spawnProcess = spawn) {
       } catch {
         console.warn("[bridge] could not start C220 activity subscription");
       }
-      timers.watchdog ??= setInterval(() => void ctx.watchdogTick(), 2 * 60_000);
+      // The same tick re-checks reachability, so a local-activity window that lapses with nothing else
+      // happening still flips `p2pReachable` within two minutes.
+      timers.watchdog ??= setInterval(() => {
+        void ctx.watchdogTick();
+        ctx.checkAllAvailability?.();
+      }, 2 * 60_000);
       if (cfg.streamIdleMs) timers.streamIdle ??= setInterval(() => ctx.streamIdleTick(), 30_000);
       if (cfg.rtspIdleOffMs) timers.rtspIdle ??= setInterval(() => void ctx.rtspIdleSweep(), 60_000);
       console.log(`[bridge] ready — ${summaries.length} devices, ${cams.length} camera stream(s)`);
@@ -182,6 +208,7 @@ export function createBoot(ctx, spawnProcess = spawn) {
         await ctx.warmFaceRoster(); // resolve person_id -> name for face-recognition events
         await ctx.warmLastEventImages(); // populate "Last event" from local HomeBase storage on first load
         ctx.startRecordingArchive?.(); // after the warm-ups, which read the same table
+        ctx.startMotionHistory?.(); // same DB lock; disabled unless configured
       })();
     } finally {
       flags.booting = false;

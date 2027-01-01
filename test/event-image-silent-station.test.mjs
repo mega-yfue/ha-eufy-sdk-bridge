@@ -84,6 +84,21 @@ test("a station that answered and then goes silent three times in a row is reope
   assert.deepEqual(reconnects, ["HB3"]);
 });
 
+test("a station that stays silent after the reopen does not end the process", async (t) => {
+  let rows = [{ device_sn: "CAM1", record_id: 1, crop_hb3_path: "/mnt/a.jpg" }];
+  const station = fakeStation(() => rows);
+  const { warm } = setup(station);
+  const exit = t.mock.method(process, "exit", () => {});
+
+  await run(() => warm.refreshLastEventImageFor("CAM1"));
+  rows = undefined;
+  await quiet(async () => {
+    for (let i = 0; i < 9; i++) await run(() => warm.refreshLastEventImageFor("CAM1"));
+  });
+  assert.equal(exit.mock.callCount(), 0);
+  assert.equal(station.closed, 1, "reopened once, then left until the pause is over");
+});
+
 test("a station that has never answered the direct read is not reopened", async () => {
   const station = fakeStation(() => undefined);
   const { warm, reconnects } = setup(station);

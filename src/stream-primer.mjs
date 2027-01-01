@@ -15,11 +15,23 @@
 import fs from "node:fs";
 import { keyframeCodec, lastLiveKeyframeFile } from "./live-still.mjs";
 
-/** The kept keyframe of a camera as `{ au, codec }`, or null when there is none (or it is not a keyframe). */
-export async function loadPrimer(dir, sn) {
+/**
+ * The kept keyframe of a camera as `{ au, codec }`, or null when there is none (or it is not a keyframe).
+ * With `maxAgeMs` > 0, a keyframe whose file was last written more than that long ago is null too, and
+ * `onStale(ageMs)` hears its age: a picture days old shows a scene that may have changed since.
+ */
+export async function loadPrimer(dir, sn, { maxAgeMs = 0, onStale, now = Date.now } = {}) {
   if (!dir) return null;
   try {
-    const au = await fs.promises.readFile(lastLiveKeyframeFile(dir, sn));
+    const file = lastLiveKeyframeFile(dir, sn);
+    if (maxAgeMs > 0) {
+      const ageMs = now() - (await fs.promises.stat(file)).mtimeMs;
+      if (ageMs > maxAgeMs) {
+        onStale?.(ageMs);
+        return null;
+      }
+    }
+    const au = await fs.promises.readFile(file);
     const codec = keyframeCodec(au);
     return codec ? { au, codec } : null;
   } catch {

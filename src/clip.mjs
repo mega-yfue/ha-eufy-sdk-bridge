@@ -22,10 +22,40 @@ export function muxArgs({ codec, audio, fps, frames, missingFrames, durationMs }
   args.push("-f", hevc ? "hevc" : "h264", "-i", videoIn);
   if (audio?.length) args.push("-f", "aac", "-i", audioIn, "-map", "0:v", "-map", "1:a");
   args.push("-c", "copy");
-  // The parameter sets travel in-band with every keyframe, which is what an `hev1` sample entry declares.
+  // The parameter sets travel in-band with every keyframe, which is what an `hev1` sample entry declares. Asking
+  // ffmpeg for `hvc1` made recordings that decode with errors, so muxMp4 renames the entry afterwards.
   if (hevc) args.push("-tag:v", "hev1");
   args.push("-movflags", "+faststart", "-f", "mp4", out);
   return args;
+}
+
+/**
+ * Rename the `hev1` sample entry of the mp4 `file` to `hvc1`, in place: Apple's players refuse `hev1` and play the
+ * same file as `hvc1`. The parameter sets are in its `hvcC` box too, and nothing else in the file changes.
+ */
+export async function labelHvc1(file) {
+  const handle = await fs.promises.open(file, "r+");
+  try {
+    const { size: end } = await handle.stat();
+    const header = Buffer.alloc(16);
+    for (let at = 0; at + 8 <= end;) {
+      await handle.read(header, 0, 16, at);
+      const short = header.readUInt32BE(0);
+      const size = short === 1 ? Number(header.readBigUInt64BE(8)) : short || end - at;
+      if (size < 8) return;
+      if (header.toString("latin1", 4, 8) === "moov") {
+        const moov = Buffer.alloc(Math.min(size, end - at));
+        await handle.read(moov, 0, moov.length, at);
+        // stsd: its type, version and flags, entry count, then the first entry's size and type.
+        for (let i = moov.indexOf("stsd"); i >= 0; i = moov.indexOf("stsd", i + 4))
+          if (moov.toString("latin1", i + 16, i + 20) === "hev1") await handle.write("hvc1", at + i + 16);
+        return;
+      }
+      at += size;
+    }
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Mux Annex-B H.264 or H.265 (+ ADTS AAC when present) into `out` with ffmpeg, stream copy only. */
@@ -43,6 +73,7 @@ export async function muxMp4(clip, out) {
         reject(new Error(`ffmpeg: ${detail.slice(-200)}`));
       }),
     );
+    if (clip.codec === "h265") await labelHvc1(out);
   } catch (e) {
     await fs.promises.rm(out, { force: true }); // no half-written file left behind
     throw e;

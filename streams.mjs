@@ -28,6 +28,18 @@ const superseded = (message) => Object.assign(new Error(message), { code: SUPERS
  */
 export const isSupersededStreamClient = (e) => e?.code === SUPERSEDED;
 
+const SIGN_IN_NEEDED = "STREAM_CLIENT_SIGN_IN_NEEDED";
+
+/** The rejection for a camera whose client cannot log in until the user answers `login`, a 2FA or captcha step. */
+export const signInNeeded = (sn, login) =>
+  Object.assign(new Error(`stream client for ${sn} could not hydrate session (${login?.status})`), {
+    code: SIGN_IN_NEEDED,
+    login,
+  });
+
+/** True for that rejection. The camera did not fail, and trying again only has eufy send another code. */
+export const isSignInNeeded = (e) => e?.code === SIGN_IN_NEEDED;
+
 /** Best-effort disconnect, whatever disconnect() turns out to be: absent, synchronous, throwing or rejecting. */
 function disconnectQuietly(client) {
   try {
@@ -62,6 +74,20 @@ export function streamClientOptions(cfg) {
 
 const createStreamClient = (cfg) => new EufyMega(streamClientOptions(cfg));
 
+// The login of a client that found no usable session in the shared file: it expired, or was cleared once eufy
+// rejected it. Only one runs at a time. The others wait and hydrate what it stored: a login each would kick the
+// one before it, and on a 2FA account have eufy send a code per camera.
+let freshLogin;
+
+/** Log a new client in, from the shared session file where that holds a usable session. */
+async function logIn(sn, client) {
+  const result = await client.login();
+  if (result.status !== LoginStatus.Ok) throw signInNeeded(sn, result);
+}
+
+/** True when the camera has a client already, so that asking for one starts no login. */
+export const hasStreamClient = (sn) => clients.has(sn);
+
 /**
  * Get (or lazily create + hydrate) the dedicated stream client for a camera. The returned promise is the
  * caller's lease: hand it back to dropStreamClient() so a failure only ever drops the client it was about.
@@ -73,12 +99,18 @@ export function streamClientFor(sn, cfg, create = createStreamClient) {
   let invalidate;
   const invalidated = new Promise((_, reject) => (invalidate = reject));
   const login = (async () => {
+    while (freshLogin) await freshLogin;
     const client = create(cfg);
     client.on("error", (e) => console.error(`[bridge] stream(${sn}) sdk error: ${e?.message ?? e}`));
     try {
-      const result = await client.login();
-      if (result.status !== LoginStatus.Ok)
-        throw new Error(`stream client for ${sn} could not hydrate session (${result.status})`);
+      const fresh = client.loggedIn === false; // nothing to hydrate, so login() logs in for real
+      const loggedIn = logIn(sn, client);
+      if (fresh) {
+        const done = () => (freshLogin = undefined);
+        freshLogin = loggedIn;
+        freshLogin.then(done, done);
+      }
+      await loggedIn;
       return client;
     } catch (e) {
       void disconnectQuietly(client); // a failed login leaves nothing behind

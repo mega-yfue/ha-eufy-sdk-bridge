@@ -87,16 +87,16 @@ test("late cameras retain audio, optical paths, input hints and the configured A
   const added = f.calls.filter((call) => call.method === "PUT");
   assert.deepEqual(
     added.map((call) => call.name),
-    ["LATE", "LATE_view_1"],
+    ["LATE", "LATE_live", "LATE_view_1"],
   );
-  assert.deepEqual(added[1].sources, [
+  assert.deepEqual(added[2].sources, [
     "ffmpeg:http://127.0.0.1:3300/stream/LATE?view=1#video=copy#async#input=eufy_h264",
     "http://127.0.0.1:3300/audio/LATE?view=1",
     "ffmpeg:LATE_view_1#audio=opus#raw=eufy_audio_timestamps",
   ]);
   assert.strictEqual(f.live.KNOWN, watched);
   assert.deepEqual(watched.consumers, [{ id: "viewer" }]);
-  assert.deepEqual((await f.saved()).streams.LATE_view_1, added[1].sources);
+  assert.deepEqual((await f.saved()).streams.LATE_view_1, added[2].sources);
   assert.ok(f.calls.every((call) => ["GET", "PUT"].includes(call.method)));
 });
 
@@ -111,16 +111,19 @@ test("late HEVC cameras retain the merged input template while mixed-codec model
   const added = f.calls.filter((call) => call.method === "PUT");
   assert.deepEqual(
     added.map((call) => call.name),
-    ["HEVC", "HEVC_view_1", "MIXED"],
+    ["HEVC", "HEVC_live", "HEVC_view_1", "MIXED", "MIXED_live"],
   );
-  for (const entry of added.slice(0, 2)) {
+  for (const entry of added.slice(0, 3)) {
     assert.match(entry.sources[0], /#video=copy#async#input=eufy_hevc$/);
   }
-  assert.equal(added[1].sources[0], "ffmpeg:http://127.0.0.1:3300/stream/HEVC?view=1#video=copy#async#input=eufy_hevc");
-  assert.equal(added[1].sources[1], "http://127.0.0.1:3300/audio/HEVC?view=1");
-  assert.equal(added[1].sources[2], "ffmpeg:HEVC_view_1#audio=opus#raw=eufy_audio_timestamps");
-  assert.match(added[2].sources[0], /#video=copy#async$/);
-  assert.equal((await f.saved()).ffmpeg.eufy_hevc, "-analyzeduration 0 -probesize 32768 -f hevc -i {input}");
+  assert.equal(added[2].sources[0], "ffmpeg:http://127.0.0.1:3300/stream/HEVC?view=1#video=copy#async#input=eufy_hevc");
+  assert.equal(added[2].sources[1], "http://127.0.0.1:3300/audio/HEVC?view=1");
+  assert.equal(added[2].sources[2], "ffmpeg:HEVC_view_1#audio=opus#raw=eufy_audio_timestamps");
+  assert.match(added[3].sources[0], /#video=copy#async#input=eufy_probe$/);
+  assert.equal(
+    (await f.saved()).ffmpeg.eufy_hevc,
+    "-thread_type slice -analyzeduration 0 -probesize 32768 -f hevc -i {input}",
+  );
 });
 
 test("empty discovery retains cached cameras and leaves existing viewers untouched", async (t) => {
@@ -176,7 +179,7 @@ test("list failures are retryable without losing saved cameras", async (t) => {
   f.ctx.deviceList = async () => [camera("LATE")];
   f.failGet = 1;
   await assert.rejects(f.syncGo2rtcRegistry(), /GET: HTTP 503/);
-  assert.deepEqual(Object.keys((await f.saved()).streams), ["KNOWN"]);
+  assert.deepEqual(Object.keys((await f.saved()).streams), ["KNOWN", "KNOWN_live"]);
   await f.syncGo2rtcRegistry();
   assert.ok(f.live.LATE);
 });
@@ -189,7 +192,7 @@ test("a failed registration retries only the missing source", async (t) => {
   await f.syncGo2rtcRegistry();
   assert.deepEqual(
     f.calls.filter((call) => call.method === "PUT").map((call) => call.name),
-    ["FIRST", "SECOND", "SECOND"],
+    ["FIRST", "FIRST_live", "SECOND", "SECOND", "SECOND_live"],
   );
 });
 
@@ -210,7 +213,7 @@ test("overlapping sweeps share one discovery and registration", async (t) => {
   release([camera("LATE")]);
   await Promise.all([first, second]);
   assert.equal(discoveries, 1);
-  assert.equal(f.calls.filter((call) => call.method === "PUT").length, 1);
+  assert.equal(f.calls.filter((call) => call.method === "PUT").length, 2); // LATE and LATE_live
 });
 
 test("malformed runtime metadata cannot cause writes", async (t) => {
@@ -224,17 +227,30 @@ test("malformed runtime metadata cannot cause writes", async (t) => {
   );
 });
 
-test("only explicit removal forgets a camera and its numbered views", async (t) => {
+test("only explicit removal forgets a camera, its numbered views and its recorder stream", async (t) => {
   const f = await fixture(t, [optics("REMOVED"), camera("OTHER"), camera("REMOVED_view_backup")]);
   await f.forgetGo2rtcDevice("REMOVED");
-  assert.deepEqual(Object.keys(f.live), ["OTHER", "REMOVED_view_backup"]);
-  assert.deepEqual(Object.keys((await f.saved()).streams), ["OTHER", "REMOVED_view_backup"]);
+  const kept = ["OTHER", "OTHER_live", "REMOVED_view_backup", "REMOVED_view_backup_live"];
+  assert.deepEqual(Object.keys(f.live), kept);
+  assert.deepEqual(Object.keys((await f.saved()).streams), kept);
   await f.syncGo2rtcRegistry(); // stale discovery still contains the removed camera
   assert.equal(Object.hasOwn(f.live, "REMOVED"), false);
+  assert.equal(Object.hasOwn(f.live, "REMOVED_live"), false);
 
   await f.rememberGo2rtcDevice("REMOVED");
   assert.ok(f.live.REMOVED);
+  assert.ok(f.live.REMOVED_live);
   assert.ok(f.live.REMOVED_view_1);
+});
+
+test("explicit removal also forgets a camera's combined view", async (t) => {
+  const device = optics("REMOVED");
+  device.views.push({ view: "all", id: "REMOVED_view_all", stream: "/stream/REMOVED?view=all" });
+  const f = await fixture(t, [device]);
+  assert.ok(f.live.REMOVED_view_all);
+  await f.forgetGo2rtcDevice("REMOVED");
+  assert.deepEqual(Object.keys(f.live), []);
+  assert.deepEqual((await f.saved()).streams, {});
 });
 
 test("explicit removal is persisted even while go2rtc is stopped", async (t) => {
@@ -339,10 +355,25 @@ test("late talk-capable cameras register video and audio without failing go2rtc 
   const added = f.calls.filter((call) => call.method === "PUT");
   assert.deepEqual(
     added.map((call) => call.name),
-    ["LATETALK"],
+    ["LATETALK", "LATETALK_live"],
   );
   assert.equal(added[0].sources.length, 3);
-  assert.ok(added[0].sources.every((source) => !/\s/.test(source)));
+  assert.ok(added.every((entry) => entry.sources.every((source) => !/\s/.test(source))));
   assert.ok(Object.hasOwn(f.live, "LATETALK"));
   assert.deepEqual((await f.saved()).streams.LATETALK, added[0].sources);
+});
+
+test("a late camera's recorder stream registers with ?instant=0, its own audio loopback and no backchannel", async (t) => {
+  const f = await fixture(t);
+  f.ctx.deviceList = async () => [{ ...optics("REC"), canTalk: true }];
+  await f.syncGo2rtcRegistry();
+
+  const live = f.calls.find((call) => call.method === "PUT" && call.name === "REC_live");
+  assert.deepEqual(live.sources, [
+    "ffmpeg:http://127.0.0.1:3300/stream/REC?instant=0#video=copy#async#input=eufy_h264",
+    "http://127.0.0.1:3300/audio/REC",
+    "ffmpeg:REC_live#audio=opus#raw=eufy_audio_timestamps",
+  ]);
+  assert.ok(!f.calls.some((call) => call.name === "REC_view_1_live"), "secondary views get no recorder stream");
+  assert.deepEqual((await f.saved()).streams.REC_live, live.sources);
 });

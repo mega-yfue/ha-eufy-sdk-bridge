@@ -27,8 +27,8 @@ export function createStoredMediaRoutes(ctx) {
     const file = path.join(eventImageDir, `last-live-${source.id}.jpg`);
     try {
       if (view !== 0) {
-        const cam = (await eufy.getDevice(sn)).camera?.();
-        if (!cameraViews(cam).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
+        const device = await eufy.getDevice(sn);
+        if (!cameraViews(device).includes(view)) return json(res, 404, { error: "unsupported camera view", view });
       }
       const [jpeg, st] = await Promise.all([fs.promises.readFile(file), fs.promises.stat(file)]);
       res.writeHead(200, {

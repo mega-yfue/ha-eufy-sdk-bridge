@@ -69,6 +69,7 @@ async function setup({ env = {}, keyframe = true, model } = {}) {
     noteStreamOpened: () => {},
     noteStreamFailure: (sn) => void t.failures.push(sn),
     streamBackoffMs: () => 0,
+    go2rtcDelivers: async (name) => t.delivers?.(name) ?? null,
     dropStreamClient: (sn) => void t.dropped.push(sn),
     streamClientFor: async () => {
       t.clients++;
@@ -101,11 +102,11 @@ async function setup({ env = {}, keyframe = true, model } = {}) {
   return t;
 }
 
-/** Open /stream/CAM1 and collect every byte; `done` settles with how the response ended. */
-function pull(t) {
+/** Open /stream/CAM1 (or `path`) and collect every byte; `done` settles with how the response ended. */
+function pull(t, path = "/stream/CAM1") {
   const out = { chunks: [], ended: false, aborted: false };
   out.bytes = () => Buffer.concat(out.chunks);
-  out.req = http.get({ host: "127.0.0.1", port: t.port, path: "/stream/CAM1" });
+  out.req = http.get({ host: "127.0.0.1", port: t.port, path });
   out.done = new Promise((resolve) => {
     out.req.on("response", (res) => {
       out.status = res.statusCode;
@@ -315,6 +316,92 @@ test("loadPrimer ignores a missing file, a missing dir and bytes that are not a 
     assert.equal(await loadPrimer(dir, "CAM1"), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loadPrimer skips a keyframe older than maxAgeMs and reports its age", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instant-start-age-"));
+  try {
+    const file = lastLiveKeyframeFile(dir, "CAM1");
+    fs.writeFileSync(file, KEYFRAME);
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(file, twoDaysAgo, twoDaysAgo);
+    const stale = [];
+    assert.equal(await loadPrimer(dir, "CAM1", { maxAgeMs: 86_400_000, onStale: (ms) => stale.push(ms) }), null);
+    assert.equal(stale.length, 1);
+    assert.ok(stale[0] >= 2 * 86_400_000 - 1000, "the age is the file's");
+    assert.ok((await loadPrimer(dir, "CAM1", { maxAgeMs: 3 * 86_400_000 })).au.equals(KEYFRAME), "within the limit");
+    assert.ok((await loadPrimer(dir, "CAM1", { maxAgeMs: 0 })).au.equals(KEYFRAME), "0 = no limit");
+    assert.ok((await loadPrimer(dir, "CAM1")).au.equals(KEYFRAME), "no limit unless asked");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Set the kept keyframe's mtime `ms` in the past. */
+function ageKeyframe(t, ms) {
+  const at = new Date(Date.now() - ms);
+  fs.utimesSync(lastLiveKeyframeFile(t.dir, "CAM1"), at, at);
+}
+
+test("a kept keyframe past STREAM_PRIMER_MAX_AGE_MS does not answer /stream: it waits for live video", async () => {
+  const t = await setup({ env: { STREAM_PRIMER_MAX_AGE_MS: "3600000" } });
+  try {
+    ageKeyframe(t, 2 * 86_400_000);
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t);
+    await until(() => t.opens === 1, "open in progress");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(p.status, undefined, "no answer with a two-day-old picture");
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("x"));
+    const out = await p.done;
+    assert.equal(out.bytes().toString(), "x");
+    assert.ok(
+      t.log.some((l) => l.includes("last live picture not used") && l.includes("STREAM_PRIMER_MAX_AGE_MS")),
+      "logged",
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+test("a kept keyframe past STREAM_PRIMER_MAX_AGE_MS gives way to the stand-in picture where there is one", async () => {
+  const t = await setup({ model: "T8410", env: { STREAM_PLACEHOLDER: "1", STREAM_PRIMER_MAX_AGE_MS: "3600000" } });
+  try {
+    ageKeyframe(t, 2 * 86_400_000);
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t);
+    await until(() => p.bytes().length >= PLACEHOLDER_KEYFRAME.length, "the stand-in sent");
+    assert.ok(p.bytes().subarray(0, PLACEHOLDER_KEYFRAME.length).equals(PLACEHOLDER_KEYFRAME));
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("live"));
+    await p.done;
+  } finally {
+    await t.close();
+  }
+});
+
+test("a kept keyframe within STREAM_PRIMER_MAX_AGE_MS, or with the limit off, still answers at once", async () => {
+  for (const env of [{ STREAM_PRIMER_MAX_AGE_MS: "86400000" }, { STREAM_PRIMER_MAX_AGE_MS: "0" }]) {
+    const t = await setup({ env });
+    try {
+      ageKeyframe(t, env.STREAM_PRIMER_MAX_AGE_MS === "0" ? 30 * 86_400_000 : 3_600_000);
+      let release;
+      t.gate = new Promise((r) => (release = r));
+      const p = pull(t);
+      await until(() => leadingKeyframes(p.bytes()) >= 1, "primed with the kept keyframe");
+      release();
+      await until(() => t.feeds.length === 1, "live feed opened");
+      t.feeds[0].end(Buffer.from("live"));
+      await p.done;
+    } finally {
+      await t.close();
+    }
   }
 });
 
@@ -546,6 +633,119 @@ test("a session that took its time to fail is not followed by an extra pause", a
     assert.ok(Date.now() - started < 120 + 120 + 50, "no pause on top of the slow failure");
     t.feeds[0].end(Buffer.from("live"));
     await p.done;
+  } finally {
+    await t.close();
+  }
+});
+
+// `?instant=0` is what the `<sn>_live` go2rtc stream pulls, for recorders: a clip must start on live video,
+// not on seconds of the kept keyframe or the stand-in.
+test("?instant=0 waits for live video even with a kept keyframe", async () => {
+  const t = await setup();
+  try {
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t, "/stream/CAM1?instant=0");
+    await until(() => t.opens === 1, "open in progress");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(p.status, undefined, "no answer before the camera is up");
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("live"));
+    const out = await p.done;
+    assert.equal(out.status, 200);
+    assert.equal(out.bytes().toString(), "live", "nothing before the live video");
+    assert.ok(!t.log.some((l) => l.includes("answered at once")));
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant=0 repeats the first live keyframe until go2rtc sends to the recorder", async () => {
+  const t = await setup({ keyframe: false });
+  try {
+    let playing = false;
+    const asked = new Set();
+    t.delivers = (name) => (asked.add(name), playing);
+    const p = pull(t, "/stream/CAM1?instant=0");
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].write(KEYFRAME);
+    await until(() => leadingKeyframes(p.bytes()) >= 2, "the keyframe repeats");
+    t.feeds[0].write(Buffer.from("after"));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(!p.bytes().includes("after"), "live video waits for the recorder");
+    playing = true;
+    await until(() => p.bytes().includes("after"), "live video follows");
+    assert.ok(
+      p
+        .bytes()
+        .subarray(-KEYFRAME.length - 5)
+        .equals(Buffer.concat([KEYFRAME, Buffer.from("after")])),
+    );
+    assert.deepEqual([...asked], ["CAM1_live"]);
+    p.req.destroy();
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant=0 gets no stand-in for a known model never watched here", async () => {
+  const t = await setup({ keyframe: false, model: "T8410", env: { STREAM_PLACEHOLDER: "1" } });
+  try {
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t, "/stream/CAM1?instant=0");
+    await until(() => t.opens === 1, "open in progress");
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(p.status, undefined, "no stand-in while the camera wakes");
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("live"));
+    const out = await p.done;
+    assert.equal(out.bytes().toString(), "live");
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant=0 keeps the status codes of an unprimed request", async () => {
+  const t = await setup({ env: { STREAM_OPEN_ATTEMPTS: "1" } });
+  try {
+    t.plan = ["error"];
+    const out = await pull(t, "/stream/CAM1?instant=0").done;
+    assert.equal(out.status, 502);
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant=1 is the default: a kept keyframe answers at once", async () => {
+  const t = await setup();
+  try {
+    let release;
+    t.gate = new Promise((r) => (release = r));
+    const p = pull(t, "/stream/CAM1?instant=1");
+    await until(() => leadingKeyframes(p.bytes()) >= 2, "primed with the kept keyframe");
+    release();
+    await until(() => t.feeds.length === 1, "live feed opened");
+    t.feeds[0].end(Buffer.from("live"));
+    const out = await p.done;
+    assert.equal(out.bytes().subarray(-4).toString(), "live");
+  } finally {
+    await t.close();
+  }
+});
+
+test("?instant= other than one 0 or 1 is refused with 400, without opening the camera", async () => {
+  const t = await setup();
+  try {
+    for (const query of ["instant=2", "instant=", "instant=true", "instant=0&instant=0"]) {
+      const out = await pull(t, `/stream/CAM1?${query}`).done;
+      assert.equal(out.status, 400, query);
+      assert.match(JSON.parse(out.bytes()).error, /instant must be specified once as 0 or 1/, query);
+    }
+    assert.equal(t.opens, 0);
+    assert.equal(t.clients, 0);
   } finally {
     await t.close();
   }

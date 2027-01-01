@@ -56,6 +56,9 @@ export const describeAdtsFormat = (fmt) =>
 export const canPrime = (fmt) =>
   !!fmt && fmt.profile === 1 && SAMPLE_RATES[fmt.rateIndex] !== undefined && (fmt.channels === 1 || fmt.channels === 2);
 
+/** How long one frame in `fmt` plays, in ms. */
+export const frameDurationMs = (fmt) => (FRAME_SAMPLES * 1000) / SAMPLE_RATES[fmt.rateIndex];
+
 /** A bit writer for the few fields a silent raw_data_block needs. */
 function bitWriter() {
   const bits = [];
@@ -160,7 +163,7 @@ export async function rememberAudioFormat(dir, sn, bytes) {
  */
 export function startAudioPrimer(res, fmt, { now = () => Date.now() } = {}) {
   const frame = silentAdtsFrame(fmt);
-  const frameMs = (FRAME_SAMPLES * 1000) / SAMPLE_RATES[fmt.rateIndex];
+  const frameMs = frameDurationMs(fmt);
   const startedAt = now();
   let written = 0;
   const write = () => {

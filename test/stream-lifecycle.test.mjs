@@ -405,6 +405,26 @@ test("requests that waited on one failed login arm the backoff once", async () =
   }
 });
 
+test("a busy view leaves the shared client usable without retries or camera backoff", async () => {
+  const t = await setup();
+  try {
+    t.lease = t.makeClient();
+    const a = pull(t);
+    await until(() => t.feeds.length === 1, "first reader streaming");
+    t.openError = Object.assign(new Error("another view is in use"), { name: "StationStreamBusyError" });
+    const busy = await settled(pull(t));
+    assert.equal(busy.status, 503);
+    assert.equal(t.opens, 2, "only one attempt for the busy request");
+    assert.deepEqual(t.failures, []);
+    assert.equal(t.state.streaming.has("CAM1"), true);
+    a.req.destroy();
+    await until(() => !t.state.streaming.has("CAM1"), "first reader released");
+    assert.deepEqual(t.dropped, []);
+  } finally {
+    await t.close();
+  }
+});
+
 test("a failed open does not drop the client under a request still streaming on it", async () => {
   const t = await setup();
   try {
@@ -424,5 +444,43 @@ test("a failed open does not drop the client under a request still streaming on 
     assert.deepEqual(t.dropped, ["CAM1"], "the failed session is not reused after all");
   } finally {
     await t.close();
+  }
+});
+
+test("only wired cameras on the supported NVR path request timestamped frames", async (ctx) => {
+  const t = await setup();
+  ctx.after(t.close);
+  for (const [model, stationSn, tier, audio, expected] of [
+    ["T8E00", "T8N00-test", "wired", false, true],
+    ["T8P10", "T8N00-test", "wired", false, true],
+    ["T8E00", "T8N00-test", "wired", true, true],
+    ["T8P00", "T8N00-test", "wired", true, true],
+    ["T8E00", "T8N00-test", "battery", false, false],
+    ["T8E00", "T8N00-test", undefined, false, false],
+    ["T8E00", "OTHER", "wired", false, false],
+    ["OTHER", "T8N00-test", "wired", false, false],
+  ]) {
+    let options;
+    t.ctx.cfg.noAudio = audio ? [] : ["CAM1"];
+    t.lease = Promise.resolve({
+      powerTierOf: () => tier,
+      getDevice: async () => ({
+        stationSn,
+        describe: () => ({ model, capabilities: ["camera"] }),
+        camera: () => ({
+          openReadable: async (opts) => {
+            options = opts;
+            const feed = new PassThrough({ objectMode: !!opts?.objectMode });
+            feed.end(opts?.objectMode ? { frame: { data: KEY, sourceTimestamp: 100 }, timestampMs: Date.now() } : KEY);
+            return feed;
+          },
+        }),
+      }),
+    });
+    const out = await settled(pull(t));
+    assert.equal(out.ended, true);
+    assert.deepEqual(Buffer.concat(out.chunks), KEY);
+    assert.equal(!!options?.objectMode, expected);
+    assert.equal(!!options?.arrivalTime, expected);
   }
 });

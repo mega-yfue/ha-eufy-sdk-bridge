@@ -47,11 +47,11 @@ function within(promise, what) {
 }
 
 /** A bridge HTTP server over a fake camera whose live() hands out the handles the test drives. */
-async function setup({ live = true, views = [0], outputs = [], dir, env = {} } = {}) {
+async function setup({ live = true, views = [0], outputs = [], dir, env = {}, device = {}, client = {} } = {}) {
   const config = loadConfig({ EUFY_EMAIL: "x@y.z", EUFY_PASSWORD: "pw", ...env });
   const state = createState();
   state.flags.ready = true;
-  const t = { state, broadcasts: [], handles: [], readableOpens: 0, dropped: [], failures: [] };
+  const t = { state, broadcasts: [], handles: [], log: [], readableOpens: 0, dropped: [], failures: [] };
   const camera = {
     views: () => views,
     ...(outputs.length ? { outputResolutions: () => outputs } : {}),
@@ -71,13 +71,13 @@ async function setup({ live = true, views = [0], outputs = [], dir, env = {} } =
     ...config,
     state,
     eventImageDir: dir,
-    eventLog: () => {},
+    eventLog: (line) => void t.log.push(line),
     broadcast: (msg) => void t.broadcasts.push(msg),
     noteStreamOpened: () => {},
     noteStreamFailure: (sn) => void t.failures.push(sn),
     streamBackoffMs: () => 0,
     dropStreamClient: (sn) => void t.dropped.push(sn),
-    streamClientFor: async () => ({ getDevice: async () => ({ camera: () => camera }) }),
+    streamClientFor: async () => ({ ...client, getDevice: async () => ({ ...device, camera: () => camera }) }),
   };
   const handler = createHttpHandler(ctx);
   const server = http.createServer((req, res) => void handler(req, res));
@@ -199,6 +199,17 @@ test("the viewer leaving releases the live() consumer", async () => {
   }
 });
 
+test("the log names an /audio request /audio, not /stream", async () => {
+  const t = await setup({ live: false });
+  try {
+    await fetch(`http://127.0.0.1:${t.port}/audio/CAM1`);
+    assert.match(t.log[0], /^\/audio CAM1 requested by /);
+    assert.ok(!t.log.some((line) => /^\/stream .* requested by /.test(line)));
+  } finally {
+    await t.close();
+  }
+});
+
 test("a device without live() answers 404 for audio", async () => {
   const t = await setup({ live: false });
   try {
@@ -240,6 +251,28 @@ test("an unadvertised audio view stays a 404 without opening live media", async 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "audio-route-"));
 }
+
+test("a wired camera on a T8N00 sends its sound by the camera's clock, 400 ms later; another camera at once", async () => {
+  for (const [stationSn, held] of [
+    ["T8N00-test", true],
+    ["OTHER", false],
+  ]) {
+    const t = await setup({
+      device: { stationSn, describe: () => ({ model: "T8E00", capabilities: ["camera"] }) },
+      client: { powerTierOf: () => "wired" },
+    });
+    try {
+      const p = pull(t);
+      await until(() => t.handles.length === 1, "live() consumer attached");
+      const start = Date.now();
+      t.handles[0].emit("audio", { codec: "aac-lc", data: LIVE_FRAME, sourceTimestamp: 1000 });
+      await until(() => p.chunks.length === 1, "the frame arrives");
+      assert.equal(Date.now() - start >= 390, held);
+    } finally {
+      await t.close();
+    }
+  }
+});
 
 test("cold start: a kept format answers at once with matching silence, then the live audio", async () => {
   const dir = tmpDir();
@@ -308,6 +341,29 @@ test("cold start: live audio in another format ends the primed response and repl
   }
 });
 
+test("cold start: a primed camera whose video flows without audio keeps its silence", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-"));
+  await saveAudioFormat(dir, "CAM1", STEREO);
+  const t = await setup({ dir });
+  try {
+    const p = pull(t);
+    let ended = false;
+    void p.done.then(() => (ended = true));
+    await until(() => t.handles.length === 1, "live() consumer attached");
+    t.handles[0].emit("video", {});
+    await new Promise((r) => setTimeout(r, 3200)); // past openAdts' quietMs
+    assert.equal(ended, false, "the response stays open");
+    const heard = p.chunks.length;
+    await until(() => p.chunks.length > heard, "silence goes on");
+    assert.ok(await loadAudioFormat(dir, "CAM1"), "the format is kept");
+    p.req.destroy();
+    await until(() => t.handles[0].stops === 1, "live() consumer released");
+  } finally {
+    await t.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cold start: a primed camera that turns out to send no aac-lc forgets its format", async () => {
   const dir = tmpDir();
   await saveAudioFormat(dir, "CAM1", STEREO);
@@ -327,13 +383,12 @@ test("cold start: a primed camera that turns out to send no aac-lc forgets its f
 });
 
 for (const [name, opts, query] of [
-  ["a secondary view", { views: [0, 1] }, "?view=1"],
+  ["a secondary view never heard", { views: [0, 1] }, "?view=1"],
   ["STREAM_INSTANT_START=0", { env: { STREAM_INSTANT_START: "0" } }, ""],
 ]) {
-  test(`cold start: ${name} is never primed`, async () => {
+  test(`cold start: ${name} is not primed`, async () => {
     const dir = tmpDir();
     await saveAudioFormat(dir, "CAM1", STEREO);
-    await saveAudioFormat(dir, "CAM1_view_1", STEREO);
     const t = await setup({ dir, ...opts });
     try {
       const p = pull(t, query);

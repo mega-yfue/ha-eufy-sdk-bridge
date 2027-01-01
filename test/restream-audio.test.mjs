@@ -71,7 +71,7 @@ test("restreamAudio is false when the restream does not carry live audio", async
     ]);
     const yaml = fs.readFileSync(file, "utf8");
     assert.equal(yaml.includes("/audio/"), false);
-    assert.match(yaml, /ffmpeg:http:\/\/127\.0\.0\.1:3000\/stream\/CAM1#video=copy#async\n/);
+    assert.match(yaml, /ffmpeg:http:\/\/127\.0\.0\.1:3000\/stream\/CAM1#video=copy#async#input=eufy_probe\n/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -160,6 +160,26 @@ test("restreamAudio stays false for a never-watched model with no known codec, w
     await fs.promises.writeFile(lastLiveKeyframeFile(dir, "CAM1"), KEYFRAME);
     const kept = await viewOf(dir, cameraDevice("CAM1", { model: "T8999" })).describeDevice("CAM1");
     assert.equal(kept.restreamAudio, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("restreamAudio counts a kept keyframe past STREAM_PRIMER_MAX_AGE_MS as none, as /stream does", async () => {
+  const dir = tmpDir();
+  try {
+    await saveAudioFormat(dir, "CAM1", FORMAT);
+    const file = lastLiveKeyframeFile(dir, "CAM1");
+    await fs.promises.writeFile(file, KEYFRAME);
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(file, twoDaysAgo, twoDaysAgo);
+    const cfg = { streamPlaceholder: false, streamPrimerMaxAgeMs: 86_400_000 };
+    const stale = await viewOf(dir, cameraDevice("CAM1"), cfg).describeDevice("CAM1");
+    assert.equal(stale.restreamAudio, false);
+    const unlimited = await viewOf(dir, cameraDevice("CAM1"), { ...cfg, streamPrimerMaxAgeMs: 0 }).describeDevice(
+      "CAM1",
+    );
+    assert.equal(unlimited.restreamAudio, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { loadConfig } from "../src/config.mjs";
 import { createState } from "../src/state.mjs";
-import { lastAudioFormatFile, saveAudioFormat } from "../src/audio-primer.mjs";
+import { adtsFormat, lastAudioFormatFile, saveAudioFormat } from "../src/audio-primer.mjs";
 
 process.env.BRIDGE_STREAM_CONSUMER_LOG_MS = "0"; // no real HTTP at :1984 from the consumer probe
 const { createHttpHandler } = await import("../src/http-routes.mjs");
@@ -188,6 +188,22 @@ test("a /stream view other than 0 does not save an audio format", async () => {
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(fs.existsSync(lastAudioFormatFile(t.dir, "CAM1")), false);
     assert.equal(fs.existsSync(lastAudioFormatFile(t.dir, "CAM1_view_1")), false);
+  } finally {
+    await t.close();
+  }
+});
+
+test("/audio of a view whose format is kept answers with silence, and stays up when only video arrives", async () => {
+  const t = await setup({ views: [0, 1] });
+  try {
+    await saveAudioFormat(t.dir, "CAM1_view_1", STEREO);
+    const res = await get(t.port, "/audio/CAM1?view=1");
+    assert.equal(res.statusCode, 200);
+    await until(() => t.consumers[0]?.listenerCount("audio") > 0, "the view-1 feed");
+    t.consumers[0].emit("video", { data: Buffer.from("V1") });
+    const heard = res.body.length;
+    await until(() => res.body.length > heard + 2, "more silence after the video started");
+    assert.deepEqual(adtsFormat(Buffer.concat(res.body)), STEREO);
   } finally {
     await t.close();
   }
