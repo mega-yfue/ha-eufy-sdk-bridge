@@ -13,7 +13,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { muxMp4 } from "./clip.mjs";
 
-const STAMP = /^\d{14}$/;
+/** A recording's name: its station-local stamp, which a HomeBase 2 can prefix with the codec (`h264_`, `h265_`). */
+const NAME = /^(?:h26[45]_)?\d{14}$/;
+
+/** The `yyyyMMddHHmmss` a recording's name ends with. */
+const stampOf = (name) => name.slice(-14);
 
 /**
  * A HomeBase 3 `storage_path`: `/zx/<volume>/CameraNN/<yyyyMM>/<name>/<name>.zxvideo`. The volume is
@@ -80,13 +84,13 @@ export function stampTime(stamp, zone) {
 export function recordingOf(row) {
   const r = row?.payload ?? row;
   const name = r?.storage_path ? path.posix.parse(r.storage_path).name : undefined;
-  if (!r?.device_sn || !STAMP.test(name ?? "") || !(r.frame_num > 0)) return undefined;
+  if (!r?.device_sn || !NAME.test(name ?? "") || !(r.frame_num > 0)) return undefined;
   const cipher = Number(r.cipher_id) || 0;
   return {
     deviceSn: r.device_sn,
     name,
     cipherId: cipher > 0xffffff ? cipher & 0xff : cipher,
-    start: stampTime(name, r.time_zone) ?? stationTime(r.start_time, r.time_zone),
+    start: stampTime(stampOf(name), r.time_zone) ?? stationTime(r.start_time, r.time_zone),
     end: stationTime(r.end_time, r.time_zone),
     frames: r.frame_num,
     trigger: r.trigger_type,
@@ -102,7 +106,7 @@ function byCameraOf(recs) {
     if (!list.some((r) => r.name === rec.name)) list.push(rec);
     byCamera.set(rec.deviceSn, list);
   }
-  for (const list of byCamera.values()) list.sort((a, b) => b.name.localeCompare(a.name));
+  for (const list of byCamera.values()) list.sort((a, b) => stampOf(b.name).localeCompare(stampOf(a.name)));
   return byCamera;
 }
 
@@ -197,15 +201,15 @@ export function createRecordings(ctx) {
       const rec = recordingOf(row);
       if (!rec) continue;
       recs.push(rec);
-      if (rec.name > zoneAt) {
-        zoneAt = rec.name;
+      if (stampOf(rec.name) > zoneAt) {
+        zoneAt = stampOf(rec.name);
         zone = (row.payload ?? row).time_zone ?? zone;
       }
       const key = `${rec.deviceSn}/${rec.name}`;
       if (!paths.has(key)) paths.set(key, rec.storagePath ?? null); // the row the list keeps, as below
       if (rec.storagePath) onAnyDrive = true;
-      if (!(newest.get(rec.deviceSn) >= rec.name)) {
-        newest.set(rec.deviceSn, rec.name);
+      if (!(newest.get(rec.deviceSn) >= stampOf(rec.name))) {
+        newest.set(rec.deviceSn, stampOf(rec.name));
         dirs.set(rec.deviceSn, rec.storagePath ? cameraDirOf(rec.storagePath) : null);
       }
     }
@@ -237,7 +241,7 @@ export function createRecordings(ctx) {
     const read = () => eufy.readStationHistory(stationSn, stamp, { signal: AbortSignal.timeout(DAY_READ_MS) });
     const rows = await (ctx.withDbLock ? ctx.withDbLock(read) : read());
     // the station's range can take in a row of the neighbouring day
-    const byCamera = byCameraOf(rows.map(recordingOf).filter((rec) => rec?.name.startsWith(stamp)));
+    const byCamera = byCameraOf(rows.map(recordingOf).filter((rec) => rec && stampOf(rec.name).startsWith(stamp)));
     if (!dayPaths.has(stationSn)) dayPaths.set(stationSn, new Map());
     const paths = dayPaths.get(stationSn);
     for (const rec of [...byCamera.values()].flat()) paths.set(`${rec.deviceSn}/${rec.name}`, rec.storagePath ?? null);
@@ -343,7 +347,7 @@ export function createRecordings(ctx) {
         if (day > now) return { status: 400, error: "day is in the future" };
         if (day === now) {
           const stamp = day.replaceAll("-", "");
-          return { recordings: list.filter((rec) => rec.name.startsWith(stamp)).map(listed) };
+          return { recordings: list.filter((rec) => stampOf(rec.name).startsWith(stamp)).map(listed) };
         }
       }
       // Which stations read a day is the SDK's to say (their product description); it rejects the others.
@@ -379,7 +383,11 @@ export function createRecordings(ctx) {
 
   /** One recording of `sn` as `{ mp4 }`, or `{ status, error, reason? }`. */
   async function recordingMp4(sn, name, { cipherId = 0 } = {}) {
-    if (!STAMP.test(name)) return { status: 400, error: "a recording name is its yyyyMMddHHmmss stamp" };
+    if (!NAME.test(name))
+      return {
+        status: 400,
+        error: "a recording name is its yyyyMMddHHmmss stamp, with h264_ or h265_ before it if listed so",
+      };
     const found = await cameraOf(sn);
     if (!found.cam) return found;
     let snap;

@@ -888,9 +888,10 @@ labelled `hvc1`, which Apple's players need.
 `{ "recordings": [{ "name": "20260101120041", "cipherId": 0, "start": "2026-01-01T18:00:41.000Z", "end": "…", "frames": 652, "trigger": 4 }] }`.
 The station answers that table read with the current day's rows only. `name` is the station-local
 `yyyyMMddHHmmss` stamp the recording is stored under; `start` and `end` are UTC; `trigger` is the row's
-`trigger_type` (2 motion, 4 person). `GET /recording/<sn>/<name>.mp4` downloads one recording by name and
+`trigger_type` (2 motion, 4 person). A HomeBase 2 can put the codec before the stamp
+(`h264_20260101120041`, `h265_…`); use the name as listed. `GET /recording/<sn>/<name>.mp4` downloads one recording by name and
 answers it as an mp4. Any recording still on the station can be fetched, not only today's. It answers 400
-for a name that is not a stamp, 404 for one the station no longer holds (`reason: "no-data"`), and 502 with
+for a name of any other form, 404 for one the station no longer holds (`reason: "no-data"`), and 502 with
 the SDK's `reason` when the download fails. `?cipher=<id>` passes the `cipherId` the list gives, which a
 HomeBase 2 needs and a HomeBase 3 ignores.
 
