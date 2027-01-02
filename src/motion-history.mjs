@@ -19,7 +19,7 @@ const shortSn = (sn) => `…${sn.slice(-4)}`;
  * Use the SDK's public thing values and cached device list; no transport is opened to check the route.
  * If the list cannot be interpreted, skip conservatively rather than risk a full-table RTC read.
  */
-async function hasRtcHistoryRoute(eufy, stationSn) {
+export async function hasRtcHistoryRoute(eufy, stationSn) {
   const station = await eufy.getDevice(stationSn);
   const connect = station.thingValue("is_connect_webrtc");
   const level = connect === "true" ? 1 : Number(connect);
