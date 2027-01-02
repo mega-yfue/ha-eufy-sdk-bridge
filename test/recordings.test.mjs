@@ -151,6 +151,28 @@ test("/recording: downloads a recording by name and serves the mp4, leaving no f
   assert.deepEqual(files(dir), []);
 });
 
+test("a HomeBase 2's codec-prefixed names are listed by their stamp and downloaded as named", async () => {
+  const at = (name) => row("CAM1", name, { storage_path: `/media/mmcblk0p1/Camera00/${name}.dat` });
+  const { handler, calls } = setup({
+    history: () => [
+      at("h265_20260102110000"),
+      at("20260102120000"),
+      at("h264_20260102130000"),
+      at("h264_20260101235959"), // the neighbouring day
+      at("av1_20260102140000"),
+    ],
+  });
+  const out = await get(handler, "/recordings/CAM1?day=2026-01-02");
+  assert.deepEqual(names(out), ["h264_20260102130000", "20260102120000", "h265_20260102110000"]);
+  assert.equal(JSON.parse(out.body).recordings[0].start, "2026-01-02T19:00:00.000Z");
+  assert.equal((await get(handler, "/recording/CAM1/h264_20260102130000.mp4?cipher=45")).code, 200);
+  assert.deepEqual(
+    calls.download.map((c) => [c.recording, c.cipherId]),
+    [["h264_20260102130000", 45]],
+  );
+  assert.equal((await get(handler, "/recording/CAM1/av1_20260102140000.mp4")).code, 400);
+});
+
 test("/recording: 400 for a name that is not a stamp, 404 for one the station does not hold", async () => {
   const { handler, calls } = setup({
     download: () => {
