@@ -49,12 +49,8 @@ export function createCoverStore(ctx, { flags }) {
     }
     if (!images.has(filePath) && undecoded) {
       const name = filePath.split("/").pop();
-      const jpeg = await decodeV8Cover(undecoded, name);
+      const jpeg = await decodeCover(undecoded, name, p2pDid);
       if (jpeg) images.set(filePath, jpeg);
-      else
-        ctx.eventLog?.(
-          `cover reply for ${name} is not a JPEG after decoding (${undecoded.length}B, starts ${wrapperTag(undecoded)})`,
-        );
     }
     return images.get(filePath);
   }
@@ -92,6 +88,18 @@ export function createCoverStore(ctx, { flags }) {
     return undefined;
   }
 
+  /** A stored image's reply as JPEG bytes, unwrapped or v8-decoded as needed, or undefined (then logged). */
+  async function decodeCover(reply, name, p2pDid) {
+    const image = normalizePushImage(reply, p2pDid);
+    if (image?.[0] === 0xff && image?.[1] === 0xd8) return image;
+    const jpeg = await decodeV8Cover(reply, name);
+    if (!jpeg)
+      ctx.eventLog?.(
+        `cover reply for ${name} is not a JPEG after decoding (${reply.length}B, starts ${wrapperTag(reply)})`,
+      );
+    return jpeg;
+  }
+
   /** Persist bytes to last-event-<sn>.jpg only when they differ from what's on disk; report whether it changed. */
   function persistIfChanged(dsn, data) {
     const file = path.join(eventImageDir, `last-event-${dsn}.jpg`);
@@ -106,7 +114,7 @@ export function createCoverStore(ctx, { flags }) {
     return true;
   }
 
-  return { fetchImage, persistIfChanged };
+  return { fetchImage, decodeCover, persistIfChanged };
 }
 
 /**

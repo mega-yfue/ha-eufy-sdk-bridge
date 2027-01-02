@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { storedThumbnailSeenAt } from "../stored-thumbnail.mjs";
+import { createOwnHistory, OWN_HISTORY_SCHEDULE } from "./own-history.mjs";
 import { fromFormerStation, sleep } from "./shared.mjs";
 
 // How long after a detection to wait before pulling the fresh cover: the HomeBase needs a moment to
@@ -64,6 +65,7 @@ export function createRefresh(ctx, shared) {
     fetchImage,
     persistIfChanged,
   } = shared;
+  const { readsOwnHistory, refreshFromOwnHistory, hasBaseline } = createOwnHistory(ctx, shared);
 
   /**
    * Warm the "Last event" thumbnails from LOCAL (HomeBase) storage, so images are populated on first HA
@@ -296,6 +298,7 @@ export function createRefresh(ctx, shared) {
         // late crop write is still caught without the user pressing "Refresh Last Event". Stop at the
         // first genuine change.
         let elapsed = 0;
+        if (await readsOwnHistory(sn)) return await followOwnHistory(sn);
         for (let i = 0; elapsed < LOCAL_REFRESH_MAX_MS; i++) {
           const delay = i < LOCAL_REFRESH_SCHEDULE.length ? LOCAL_REFRESH_SCHEDULE[i] : LOCAL_REFRESH_TAIL_MS;
           await sleep(delay);
@@ -316,6 +319,20 @@ export function createRefresh(ctx, shared) {
   }
 
   /**
+   * After a detection, look for its picture in the camera's own history. Stops at the first new one; the first
+   * ever fetched can be an earlier event's, so then the remaining tries still run.
+   */
+  async function followOwnHistory(sn) {
+    const known = hasBaseline(sn);
+    for (const delay of OWN_HISTORY_SCHEDULE) {
+      await sleep(delay);
+      const changed = await refreshFromOwnHistory(sn);
+      nudge(sn, changed);
+      if (changed && known) return;
+    }
+  }
+
+  /**
    * Force an immediate "Last event" image refresh for a device, bypassing the debounce/retry schedule —
    * runs both sources once, right now, and nudges HA if a fresh image lands. Backs the manual "Refresh
    * Last Event" control, and answers whether the image actually changed so the caller can report it.
@@ -324,7 +341,9 @@ export function createRefresh(ctx, shared) {
     if (!sn) return false;
     const work = Promise.all([
       refreshStoredSnapshotFor(sn).catch(() => false),
-      refreshLastEventImageFor(sn).catch(() => false),
+      readsOwnHistory(sn)
+        .then((own) => (own ? refreshFromOwnHistory(sn) : refreshLastEventImageFor(sn)))
+        .catch(() => false),
     ]).then(([stored, local]) => {
       const changed = Boolean(stored || local);
       nudge(sn, changed); // reaches HA even when the caller already had its answer

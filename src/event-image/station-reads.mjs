@@ -28,7 +28,7 @@ const DIRECT_READ_RETRY_MS = Number(process.env.EVENT_IMAGE_DIRECT_READ_RETRY_MS
  * DIRECTORY with the thumb filename → a path that's unique per event and actually advances. Absolute
  * crop fields (other firmwares) are used as-is; a bare thumb with no storage_path is the last resort.
  */
-function cropPathOf(rec) {
+export function cropPathOf(rec) {
   const pl = rec?.payload ?? rec;
   const absolute = pl?.crop_hb3_path || pl?.crop_path || pl?.pic_path;
   if (typeof absolute === "string" && absolute.startsWith("/")) return absolute;
